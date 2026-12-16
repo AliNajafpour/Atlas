@@ -1,0 +1,207 @@
+import { TelegramClient, InputMedia, MemoryStorage, MtProxyTcpTransport, getMarkedPeerId, type Message } from '@mtcute/node'
+import { type Content, formattedText, type Prepared } from './content.js'
+import { AtlasError, checkChannel, parseProxy, type Profile, scheduleTime } from './policy.js'
+
+export function makeClient(config: Pick<Profile, 'apiId' | 'apiHash' | 'proxyLink'>, login = false) {
+  return new TelegramClient({
+    apiId: config.apiId, apiHash: config.apiHash,
+    storage: new MemoryStorage(),
+    transport: new MtProxyTcpTransport(parseProxy(config.proxyLink)),
+    disableUpdates: !login, logLevel: 0,
+    reconnectionStrategy: state => state.consequentFails >= 3 ? false : 1000,
+    initConnectionOptions: { deviceModel: 'Atlas local MCP', appVersion: '0.1.0' },
+  })
+}
+
+export async function verify(client: TelegramClient, username: string, pinned?: number) {
+  const peer = await client.resolvePeer(username, true)
+  if (peer._ !== 'inputPeerChannel') throw new AtlasError('Expected a broadcast channel.')
+  if (pinned !== undefined && getMarkedPeerId(peer) !== pinned) {
+    throw new AtlasError('The configured username now belongs to another channel. Access stopped.')
+  }
+  const chat = await client.getChat(peer)
+  const info = {
+    id: chat.id, username: chat.username, channel: chat.chatType === 'channel',
+    canPost: chat.isCreator || !!chat.adminRights?.postMessages,
+    canEditOthers: chat.isCreator || !!chat.adminRights?.editMessages,
+    subscribers: chat.membersCount,
+  }
+  checkChannel(info, username, pinned ?? getMarkedPeerId(peer))
+  return { peer, info }
+}
+
+export function summarize(message: Message, channelId: number) {
+  if (message.chat.id !== channelId) throw new AtlasError('Unexpected message origin.')
+  return {
+    id: message.id, date: message.date.toISOString(), text: message.text,
+    media: message.media?.type ?? null, album: message.groupedId?.toString() ?? null,
+    forwarded: !!message.forward, views: message.views, forwards: message.forwards,
+    reactions: message.reactions?.reactions.reduce((total, reaction) => total + reaction.count, 0) ?? 0,
+    scheduled: message.isScheduled, comments: message.replies?.hasComments ? message.replies.count : null,
+  }
+}
+export type Post = Omit<ReturnType<typeof summarize>, 'media' | 'forwarded' | 'reactions' | 'comments'> & {
+  media: string | null
+  forwarded: boolean | null
+  reactions: number | null
+  comments?: number | null
+}
+
+export class Channel {
+  private constructor(
+    private client: TelegramClient,
+    private username: string,
+    private channelId: number,
+  ) {}
+
+  static async connect(config: Profile, username: string) {
+    const client = makeClient(config)
+    try {
+      await client.importSession(config.session)
+      await client.connect()
+      if ((await client.getMe()).id !== config.accountId) throw new AtlasError('Account identity mismatch.')
+      return new Channel(client, username, config.channelId)
+    } catch (err) {
+      await client.destroy()
+      throw err
+    }
+  }
+
+  async authorize() {
+    return verify(this.client, this.username, this.channelId)
+  }
+
+  async info() {
+    const { peer, info } = await this.authorize()
+    if (info.subscribers !== null) return info
+    const details = await this.client.getFullChat(peer)
+    if (details.id !== this.channelId || details.full._ !== 'channelFull') {
+      throw new AtlasError('Unexpected channel details.')
+    }
+    return { ...info, subscribers: details.full.participantsCount ?? null }
+  }
+
+  async posts(before?: number, query?: string, limit = 100) {
+    const { peer } = await this.authorize()
+    const results = query
+      ? await this.client.searchMessages({ chatId: peer, query, limit, offset: before })
+      : await this.client.getHistory(peer, { limit, offset: before ? { id: before, date: 0 } : undefined })
+    return results.filter(message => !message.isService).map(message => summarize(message, this.channelId))
+  }
+
+  async scan(before?: number, stopAt?: number) {
+    const { peer } = await this.authorize()
+    const posts: Post[] = []
+    for (let page = 0; page < 10; page++) {
+      const batch = await this.client.getHistory(peer, { limit: 100, offset: before ? { id: before, date: 0 } : undefined })
+      if (!batch.length) return { posts, next: null }
+      const cursor = batch.at(-1)!.id
+      if (before && cursor >= before) throw new AtlasError('History did not advance.')
+      for (const msg of batch) if (!msg.isService) posts.push(summarize(msg, this.channelId))
+      before = cursor
+      if (stopAt && cursor <= stopAt) return { posts, next: null }
+    }
+    return { posts, next: before! }
+  }
+
+  async download(id: number) {
+    const { peer } = await this.authorize()
+    const [msg] = await this.client.getMessages(peer, id)
+    if (!msg || msg.chat.id !== this.channelId || msg.id !== id || !msg.media || msg.media.type === 'venue' || !('location' in msg.media)) {
+      throw new AtlasError('Media unavailable.')
+    }
+    const chunks = []
+    let size = 0
+    for await (const part of this.client.downloadAsIterable(msg.media)) {
+      size += part.length
+      if (size > 50 * 1024 * 1024) throw new AtlasError('Download exceeds 50 MiB.')
+      chunks.push(part)
+    }
+    return Buffer.concat(chunks)
+  }
+
+  private async discussion(id: number) {
+    const { peer } = await this.authorize()
+    const [post] = await this.client.getMessages(peer, id)
+    if (!post || post.id !== id || post.chat.id !== this.channelId || !post.replies?.hasComments) {
+      throw new AtlasError('Comments unavailable for this post.')
+    }
+    const root = await this.client.getDiscussionMessage({ chatId: peer, message: id })
+    if (!root || root.chat.id !== post.replies.discussion) throw new AtlasError('Discussion identity mismatch.')
+    return { group: root.chat.inputPeer, threadId: root.id, groupId: root.chat.id, peer }
+  }
+
+  async comments(id: number, limit: number, before?: number) {
+    const { group, groupId, threadId } = await this.discussion(id)
+    const rows = await this.client.searchMessages({ chatId: group, threadId, limit, offset: before })
+    return rows.filter(m => m.chat.id === groupId && !m.isService &&
+      (m.replyToMessage?.threadId ?? m.replyToMessage?.id) === threadId)
+      .map(m => ({ id: m.id, date: m.date.toISOString(), text: m.text, reactions: summarize(m, groupId).reactions }))
+  }
+
+  async reply(id: number, comment: number, text: string) {
+    const { group, groupId, threadId, peer } = await this.discussion(id)
+    const [msg] = await this.client.getMessages(group, comment)
+    if (!msg || msg.id !== comment || msg.chat.id !== groupId || (msg.replyToMessage?.threadId ?? msg.replyToMessage?.id) !== threadId) {
+      throw new AtlasError('Comment does not belong to this post.')
+    }
+    const sent = await this.client.sendText(group, formattedText(text, 'text', false), {
+      replyTo: comment, threadId, mustReply: true, sendAs: peer,
+    })
+    if (sent.chat.id !== groupId) throw new AtlasError('Check reply delivery.')
+    return { id: sent.id, post: id, comment }
+  }
+
+  async queue() {
+    const { peer } = await this.authorize()
+    return (await this.client.getAllScheduledMessages(peer)).map(message => summarize(message, this.channelId))
+  }
+
+  async publish(post: Prepared) {
+    const { peer } = await this.authorize()
+    const media = []
+    for (const [index, file] of post.files.entries()) {
+      const uploaded = await this.client.uploadFile({ file: file.bytes, fileName: file.name })
+      const options = { caption: index === 0 ? post.text : undefined, fileName: file.name }
+      if (file.kind === 'photo') media.push(InputMedia.photo(uploaded, options))
+      else if (file.kind === 'video') media.push(InputMedia.video(uploaded, options))
+      else media.push(InputMedia.document(uploaded, options))
+    }
+    if (media.length) await this.authorize()
+    const options = { sendAs: peer, schedule: scheduleTime(post.preview.scheduleAt) }
+    let sent: Message[]
+    if (media.length > 1) sent = await this.client.sendMediaGroup(peer, media, options)
+    else if (media[0]) sent = [await this.client.sendMedia(peer, media[0], options)]
+    else sent = [await this.client.sendText(peer, post.text, options)]
+    if (sent.length !== Math.max(1, media.length) || sent.some(message => message.chat.id !== this.channelId || !!message.isScheduled !== !!options.schedule)) throw new AtlasError('Check delivery in Telegram.')
+    return sent.map(message => ({
+      id: message.id, scheduled: message.isScheduled, date: message.date.toISOString(),
+      url: message.isScheduled ? undefined : 'https://t.me/' + this.username + '/' + message.id,
+    }))
+  }
+
+  async edit(id: number, text: string, format: Content['format']) {
+    const { peer } = await this.authorize()
+    const [post] = await this.client.getMessages(peer, id)
+    if (!post || post.chat.id !== this.channelId || post.isService) throw new AtlasError('Post unavailable.')
+    const result = await this.client.editMessage({
+      chatId: peer, message: id, text: formattedText(text, format, !!post.media && post.media.type !== 'webpage'),
+    })
+    return summarize(result, this.channelId)
+  }
+
+  async changeSchedule(id: number, action: 'cancel' | 'reschedule', when?: string) {
+    const { peer } = await this.authorize()
+    const [post] = await this.client.getScheduledMessages(peer, id)
+    if (!post || post.chat.id !== this.channelId || !post.isScheduled) throw new AtlasError('Scheduled post unavailable.')
+    if (action === 'cancel') {
+      await this.client.deleteScheduledMessages(peer, [id])
+      return { cancelled: id }
+    }
+    if (!when) throw new AtlasError('Provide scheduleAt.')
+    await this.client.editMessage({ chatId: peer, message: id, scheduleDate: scheduleTime(when) })
+    return { id, scheduleAt: when }
+  }
+
+  close() { return this.client.destroy() }
+}

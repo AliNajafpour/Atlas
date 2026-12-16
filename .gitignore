@@ -1,0 +1,15 @@
+node_modules/
+.tools/
+dist/
+release/
+media/
+.env*
+*.session*
+*.sqlite*
+*.db*
+*.log
+.codex/
+*.local.json
+writing-style.md
+*_PLAN.md
+/* */

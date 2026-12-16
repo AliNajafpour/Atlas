@@ -1,0 +1,39 @@
+{
+  "name": "atlas-telegram-mcp",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.16.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "setup": "node dist/cli.js setup",
+    "background": "node dist/cli.js background",
+    "install:tg": "node scripts/install-tg.mjs",
+    "proxy": "node dist/cli.js proxy",
+    "doctor": "node dist/cli.js doctor",
+    "serve": "node dist/cli.js serve",
+    "test": "vitest run --dir test",
+    "configure": "node dist/cli.js configure",
+    "approve": "node dist/cli.js approve",
+    "archive": "node dist/cli.js archive",
+    "register": "node dist/cli.js register",
+    "release": "node scripts/release.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.26.0",
+    "@mtcute/node": "0.32.9",
+    "@mtcute/html-parser": "0.32.9",
+    "qrcode": "^1.5.4",
+    "zod": "^4.3.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/qrcode": "^1.5.5",
+    "typescript": "^5.9.3",
+    "vitest": "^4.0.0"
+  },
+  "description": "Atlas — local MCP for managing channels through the Telegram API",
+  "license": "MIT"
+}
