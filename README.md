@@ -1,21 +1,63 @@
 # Atlas
 
-Atlas connects an MCP client to a Telegram channel you administer. It runs locally over stdio and uses the Telegram API through MTProxy. A profile binds one Telegram account to one channel. Use separate profiles for different accounts or channels.
+Connect Telegram to a local MCP agent. Find your own messages in a group, download an attachment, or prepare a channel post for review. Telegram Desktop can stay closed. Connect directly or use MTProxy.
 
-**Preview release · Start with read access.** Telegram grants a full account session. Atlas restricts what its MCP tools can access. Never give an untrusted agent access to the computer, shell, session directory or approval terminal.
+[Download Atlas](https://github.com/AliNajafpour/Atlas/releases/latest) · [Chat permissions](#chat-permissions) · [Channel setup](#managed-channel-setup) · [Client registration](#mcp-clients)
 
-## Connect on Windows x64
+## Connect from your agent on Windows
 
-Install Node.js 22.16+ with npm. Extract the release into a folder you control and open **Connect Atlas.cmd**. It installs locked dependencies, builds Atlas and downloads the checksum-pinned [gotd CLI v0.12.1](https://github.com/gotd/cli/releases/tag/v0.12.1). The prebuilt CLI supplies its own app credentials. Telegram Desktop can stay closed.
+On Windows x64, install Node.js 22.16+ with npm and extract the release ZIP to a folder you control. Open **Connect Atlas.cmd** and choose your MCP client. To install through an agent, have it run the following command from a fresh copy.
 
-1. Enter the public username of a channel you administer and a trusted MTProxy link. Both prompts hide input.
-2. Scan the terminal QR from Telegram → Settings → Devices → Link Desktop Device. Enter your two-step password locally if asked. Review the new session in Devices. It may be shown as a desktop client.
-3. Select a client for registration or press Enter to skip. Restart the client. Request the latest three posts.
-4. To enable writing or change privileges, run the configuration command below. Setup starts with read access only.
+```sh
+npm run onboard -- personal codex
+```
 
-Keep the extracted folder in place. The registered command points to its compiled entry point. Never paste a QR, password, proxy secret or session into a chat.
+You can substitute `cursor`, `claude-code` or `claude` for `codex`. Project registrations apply to the current folder. For another workspace, append its absolute path. Both setup paths build Atlas and install the checksum-pinned [gotd CLI v0.12.1](https://github.com/gotd/cli/releases/tag/v0.12.1), which supplies Telegram app credentials. Keep the folder in place. Already registered? Press Enter in the launcher to skip registration.
 
-## Profiles and permissions
+**Use a trusted agent and MCP host.** Telegram grants a user session for the whole account. Atlas enforces permissions in its MCP tools. Anyone who can run arbitrary commands under your OS account may be able to use the underlying session.
+
+### Sign in
+
+Restart the MCP client and say **“Connect Telegram with Atlas.”** Include the username of a public channel you administer to enable channel management. Otherwise the new profile starts with chat tools only.
+
+| 1. Choose your connection | 2. Scan from Telegram |
+| --- | --- |
+| ![Atlas Windows prompt with a masked link and a No proxy checkbox](docs/images/01-proxy.png) | ![In Telegram, open Settings, Devices and Link Desktop Device to scan the QR from your agent](docs/images/02-qr.png) |
+| **3. Complete two-step verification if prompted** | **4. Choose which chats to allow** |
+| ![Enter your password only in the local Atlas prompt](docs/images/03-verification.png) | ![Example connection summary with zero chats allowed](docs/images/04-connected.png) |
+
+The images use sample inputs and an inactive QR. Use the fresh QR from your own agent. Paste your MTProxy link or select **No proxy** in the Windows prompt. Enter a two-step password only in the local password field. Never share secrets or the QR in chat.
+
+Review the session in Telegram Devices. New profiles start with no chat access. Restart the MCP once to load newly configured managed-channel tools.
+
+### Connection settings
+
+**No proxy** clears and disables the link field. Direct mode is saved only after Telegram verifies the account. An unchecked box requires a valid MTProxy link. A blank link, cancellation or connection failure never switches a proxied account to direct mode. Existing profiles keep their current proxy.
+
+- To change a connection, run `npm run proxy -- personal` from the Atlas folder. The Windows background profile opens the same checkbox. Restart the MCP after verification to reload the route for channels and watchers.
+- For terminal sign-in, run `npm run background -- personal ExampleFeed`. For chats only, use `npm run background -- personal` and leave the channel name empty. In terminal connection prompts, enter an MTProxy link or type `DIRECT` in uppercase.
+- Ask your agent to check `connect_telegram` with `status` to see the saved route. Run `npm run doctor -- personal` for a live check.
+
+The agent calls `connect_telegram` with `start`, then `status` until sign-in finishes. Use `cancel` to stop. An existing profile reuses its saved login. For inline QR display the client must render local Markdown images. If the QR expires, poll again. Atlas removes the local image on rotation, completion or cancellation. Clients may cache images. If login stops after scanning, check Telegram Devices for an unused session.
+
+## Chat permissions
+
+New profiles start in **selected** mode with no chat access. The managed channel has its own permissions and stays outside the chat tools.
+
+| Ask your agent | What happens after approval |
+| --- | --- |
+| “Allow read-only access to Book Club.” | `read` allows history and text search for that chat |
+| “Allow downloads in Book Club.” | `media` adds individual attachment downloads |
+| “Let me send reviewed messages in Book Club.” | `review` also allows requests to send, edit your own message or delete it for everyone. Each action needs a separate approval |
+| “Block Book Club.” | `blocked` excludes that chat even in on-demand mode |
+| “Enable on-demand chat access.” | The agent can read, search and download from all available dialogs unless restricted individually. Writes still require approval |
+| “Switch back to selected chats.” | Only individually allowed chats remain accessible |
+
+Permissions persist per profile. The server receives tool calls and cannot independently verify which ones came from a human. Choose selected mode to enforce a short allowlist. On-demand mode relies on your agent to act only on explicit requests. Permission changes require an owner decision through `request_chat_access`.
+
+Try **“What were my last five messages in Book Club?”** The agent can use `find_chats` to find a name and `read_chat` with `mine` to filter by sender. Specify a unique @username or exact typed key if names collide. The Windows CLI labels both supergroups and channels as `channel`. Atlas checks up to 1,000 current and 1,000 archived dialogs per lookup. The local CLI receives dialog previews while resolving names. Atlas discards those previews. Chat history stays out of the managed channel archive and watcher. Search covers a bounded page per call, continuing with `nextBefore`. Downloads and content returned to the MCP host can persist locally or in chat history.
+
+## Managed channel setup
 
 Run commands from the installation directory. Replace `ExampleFeed` with your channel. A profile name uses up to 40 lowercase letters, digits, underscores or hyphens and starts with a letter or digit. The default profile is `personal`.
 
@@ -29,7 +71,7 @@ npm run doctor -- work
 npm run register -- work codex
 ```
 
-Each client entry runs a separate instance with a fixed profile. Repeat with a new name for another channel or account. Use a separate login for each. The MCP cannot change profiles, credentials or permissions. A changed numeric channel ID or missing administrator access blocks live operations. Restart Atlas after local configuration changes.
+Each client entry runs a separate instance with a fixed profile. Repeat with a new name for another channel or account. Use a separate login for each. The agent cannot switch profiles or change managed-channel permissions. A changed numeric channel ID or missing administrator access blocks live operations. Restart Atlas after local configuration changes.
 
 | Permission | What it allows |
 | --- | --- |
@@ -43,7 +85,7 @@ Each client entry runs a separate instance with a fixed profile. Repeat with a n
 | `comments` | Read a post's linked discussion in native mode |
 | `reply` | Reply as the channel to a verified comment, requires comments and approval |
 
-Reconfigure with the full permission list. Omit `watch` to turn off live watching. Use `npm run proxy -- work` to replace the proxy after verification. Atlas has no direct connection fallback.
+Reconfigure with the full permission list. Omit `watch` to turn off live watching. The same connection settings apply to each profile independently.
 
 ### Native mode
 
@@ -76,11 +118,11 @@ For manual setup use the absolute Node executable with arguments `["/absolute/pa
 | Queue | List and cancel | List, cancel and reschedule |
 | Linked discussions | Unavailable | Opt-in reading and replies |
 
-The watcher starts on first use and invalidates recent data on a matching channel event. New posts trigger a debounced archive refresh. If disconnected, normal reads still work and another request can start it again. The CLI still opens separate connections for commands. Large archives use a single encrypted snapshot and are limited by available memory.
+An enabled watcher starts on first use of the managed channel and invalidates recent data on a matching channel event. New posts trigger a debounced archive refresh. If disconnected, normal reads still work and another request can start it again. The CLI still opens separate connections for commands. Large archives use a single encrypted snapshot and are limited by available memory.
 
 ## Approval and delivery
 
-Use `prepare_post` for a local preview. Publishing, editing, queue changes and replies require an explicit owner decision. An MCP host with form elicitation can display the exact payload. Other hosts receive `approval_required` and a local review command. The owner runs that command in a trusted interactive terminal, checks the channel, text, file hashes and schedule, then types APPROVE. Repeat the identical tool call within five minutes. Never delegate approval to the agent.
+Use `prepare_post` for a local preview. Publishing, sending, editing, deleting, queue changes and replies require an explicit owner decision. An MCP host with form elicitation can display the exact payload. Other hosts receive `approval_required` and a local review command. The owner runs that command in a trusted interactive terminal, checks the destination, text, file hashes and schedule, then types APPROVE. Repeat the identical tool call within five minutes. Never delegate approval to the agent.
 
 Use a unique request ID for each action and reuse it on retry. For scheduling use an ISO timestamp with offset, for example `2030-06-01T17:30:00+03:30`, at least one minute ahead. Telegram queue IDs differ from published IDs. A scheduled album can have multiple queue items.
 
@@ -94,6 +136,6 @@ To disconnect, stop Atlas, revoke the associated session in Telegram Devices and
 
 ## Verification
 
-`npm test` runs offline checks with mocked Telegram writes. `node scripts/smoke.mjs work` checks the configured profile through a real MCP client, updates the local archive and performs read-only Telegram calls. Run `npm run release` to stage a source distribution from an explicit file list. Never package live profiles or personal materials.
+`npm test` runs offline checks with mocked Telegram writes. `node scripts/smoke.mjs work` checks the MCP tool list and saved settings for chat profiles. For a managed channel it also refreshes the archive using read-only Telegram calls. Run `npm run release` to stage a source distribution from an explicit file list. Never package live profiles or personal materials.
 
 MIT license.

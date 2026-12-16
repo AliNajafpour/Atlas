@@ -18,6 +18,14 @@ await client.connect(new StdioClientTransport({ command: process.execPath, args:
   env: { ...process.env, NODE_NO_WARNINGS: '1' } }))
 try {
   const tools = (await client.listTools()).tools.map(t => t.name)
+  if (!tools.includes('get_channel_info')) {
+    const login = await check('connect_telegram')
+    assert.equal(login.status, 'configured')
+    console.log({ profile, access: login.access, rules: login.rules })
+  } else await checkChannel(tools)
+} finally { await client.close() }
+
+async function checkChannel(tools) {
   const info = await check('get_channel_info')
   console.log({ mode: info.mode, tools: tools.length, profile: info.profile })
   const result = await check('sync_archive')
@@ -41,6 +49,4 @@ try {
     assert.equal(end.watch, 'connected')
     console.log('Live watcher ready')
   }
-} finally {
-  await client.close()
 }

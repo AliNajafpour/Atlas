@@ -8,24 +8,28 @@ export const usernameSchema = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{3,31}$/)
 export const permissions = ['read', 'draft', 'download', 'analytics', 'publish', 'edit', 'schedule', 'comments', 'reply'] as const
 export type Permission = typeof permissions[number]
 export const settings = z.strictObject({
-  username: usernameSchema,
+  username: usernameSchema.or(z.literal('')),
   mode: z.enum(['background', 'native']),
   permissions: z.array(z.enum(permissions)).refine(p => p.includes('read')),
   watch: z.boolean().default(false),
   media: z.string().regex(/^[a-zA-Z0-9_-][a-zA-Z0-9 _-]{0,63}$/).optional(),
-})
+}).refine(s => s.username || (s.mode === 'background' && !s.watch && s.permissions.length === 1))
 export type Settings = z.infer<typeof settings>
 
 export const profile = z.object({
   apiId: z.number().int().positive(),
   apiHash: z.string().regex(/^[a-f0-9]{32}$/i),
-  proxyLink: z.string().min(1),
+  proxyLink: z.string().min(1).nullable(),
   session: z.string().min(1),
   accountId: z.number().int().positive(),
   channelId: z.number().int().negative(),
   storageKey: z.string().regex(/^[a-f0-9]{64}$/),
 }).strict()
 export type Profile = z.infer<typeof profile>
+
+export function connectionName(link: string | null) {
+  return link === null ? 'Direct' : 'MTProxy'
+}
 
 export function parseProxy(input: string) {
   const invalid = new AtlasError('Enter a valid MTProxy link with server, port and secret.')
@@ -95,5 +99,5 @@ export function safeError(err: unknown) {
   if (err instanceof AtlasError) return err.message
   const rpc = (err as { text?: unknown } | null)?.text
   if (typeof rpc === 'string' && /^[A-Z_]{3,60}\d{0,6}$/.test(rpc)) return 'Telegram rejected the request (' + rpc + ').'
-  return 'Operation failed. Check your proxy and Telegram session with npm run doctor.'
+  return 'Operation failed. Check your connection and Telegram session with npm run doctor.'
 }

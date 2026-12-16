@@ -28,7 +28,9 @@ afterEach(() => {
 const proxyLink = 'https://t.me/proxy?server=localhost&port=443&secret=' + 'dd' + 'ab'.repeat(16)
 const peer = { id: 177, username: 'ExampleFeed', type: 'channel' }
 
-it('accepts only MTProxy and constructs a normalized URL without extra flags', () => {
+it('uses direct mode only on explicit opt-in and validates proxy links', () => {
+  expect(proxyUrl(null)).toBeUndefined()
+  expect(() => proxyUrl('DIRECT')).toThrow()
   expect(proxyUrl(proxyLink + '&account=all')).toBe(proxyLink.replace('https://t.me/', 'tg://'))
   for (const link of ['', 'socks5://localhost:123', 'https://example.com']) expect(() => proxyUrl(link)).toThrow()
 })

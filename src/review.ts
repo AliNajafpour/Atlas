@@ -41,9 +41,23 @@ export async function approve(store: Store, code: string) {
   } finally { rl.close() }
 }
 
-export async function reviewedWrite(server: Server, store: Store, profile: string, username: string,
+export async function confirmForm(server: Server, message: string, title = 'Approve once') {
+  const forms = server.getClientCapabilities()?.elicitation
+  if (forms && (forms.form || !forms.url)) {
+    const result = await server.elicitInput({
+      mode: 'form', message,
+      requestedSchema: { type: 'object', properties: { approve: { type: 'boolean', title, default: false } }, required: ['approve'] },
+    })
+    if (result.action !== 'accept' || result.content?.approve !== true) throw new AtlasError('Declined. Nothing was sent.')
+    return true
+  }
+  return false
+}
+
+export async function reviewedWrite(server: Server, store: Store, profile: string, username: string | { key: string },
   action: string, requestId: string, data: unknown, run: () => Promise<unknown>, duplicates: string[] = []) {
-  const payload = { channel: '@' + username, profile, action, requestId, data }
+  const target = typeof username === 'string' ? { channel: '@' + username } : { chat: username }
+  const payload = { ...target, profile, action, requestId, data }
   const fingerprint = digest(payload)
   const cached = store.cachedWrite(requestId, fingerprint)
   if (cached !== undefined) return cached
@@ -53,13 +67,7 @@ export async function reviewedWrite(server: Server, store: Store, profile: strin
   if (store.get(approval) !== fingerprint) {
     const summary = JSON.stringify(payload, null, 2).replace(/[\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu,
       ch => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'))
-    const forms = server.getClientCapabilities()?.elicitation
-    if (forms && (forms.form || !forms.url)) {
-      const result = await server.elicitInput({
-        mode: 'form', message: 'Approve this exact Telegram action?\n' + summary,
-        requestedSchema: { type: 'object', properties: { approve: { type: 'boolean', title: 'Approve once', default: false } }, required: ['approve'] },
-      })
-      if (result.action !== 'accept' || result.content?.approve !== true) throw new AtlasError('Declined. Nothing was sent.')
+    if (await confirmForm(server, 'Approve this exact Telegram action?\n' + summary)) {
       store.set(approval, fingerprint, 60_000)
     } else {
       store.set('review:' + code, { fingerprint, summary }, 10 * 60_000)

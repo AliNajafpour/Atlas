@@ -20,10 +20,17 @@ export async function secret(prompt: string) {
   }
 }
 
+export async function askProxy() {
+  const link = (await secret('Paste an MTProxy link or type DIRECT for no proxy')).trim()
+  if (link === 'DIRECT') return null
+  parseProxy(link)
+  return link
+}
+
 export async function setup(username: string, proxyOnly: boolean) {
   const previous = loadProfile()
   if (proxyOnly && !previous) throw new AtlasError('Run setup first.')
-  console.log('Atlas  |  @' + username + '  |  MTProxy required')
+  console.log('Atlas  |  @' + username + '')
   console.log('Telegram signs in your account. Atlas tools are limited to this channel.')
   console.log('Credentials and session stay encrypted for your Windows account.')
   if (!previous) console.log('Open https://my.telegram.org/apps for your own API ID and hash.')
@@ -32,14 +39,13 @@ export async function setup(username: string, proxyOnly: boolean) {
   if (!Number.isSafeInteger(apiId) || apiId <= 0 || !/^[a-f0-9]{32}$/i.test(apiHash)) {
     throw new AtlasError('Check your Telegram API ID and 32-character API hash.')
   }
-  const proxyLink = (await secret('Paste your t.me/proxy or tg://proxy link')).trim()
-  parseProxy(proxyLink)
+  const proxyLink = await askProxy()
   const client = makeClient({ apiId, apiHash, proxyLink }, !proxyOnly)
   let signedIn = false
   let saved = false
   try {
     if (proxyOnly) await client.importSession(previous!.session)
-    console.log('Connecting through MTProxy...')
+    console.log(proxyLink === null ? 'Connecting directly...' : 'Connecting through MTProxy...')
     await client.connect()
     if (!proxyOnly) {
       await client.signInQr({

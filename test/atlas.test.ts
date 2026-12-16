@@ -11,7 +11,7 @@ import { checkChannel, parseProxy, scheduleTime } from '../src/policy.js'
 import { permissions } from '../src/policy.js'
 import { createServer } from '../src/server.js'
 import { Store } from '../src/store.js'
-import { Channel, summarize, verify } from '../src/telegram.js'
+import { Channel, makeClient, summarize, verify } from '../src/telegram.js'
 import { prepare, content } from '../src/content.js'
 import { protect } from '../src/vault.js'
 import { archived, search, sync, writing } from '../src/archive.js'
@@ -281,4 +281,11 @@ it('isolates client registrations and refuses path-shaped profile names', () => 
   expect(() => register('cursor', 'work', 'changed', dir)).toThrow()
   const codex = register('codex', 'work', 'entry', dir)
   expect(readFileSync(codex, 'utf8')).toContain('[mcp_servers.atlas_work]')
+})
+
+it('constructs the native client for direct connections and rejects invalid proxy strings', async () => {
+  const config = { apiId: 1, apiHash: '0'.repeat(32), proxyLink: null }
+  const client = makeClient(config)
+  await client.destroy()
+  expect(() => makeClient({ ...config, proxyLink: '' })).toThrow(/MTProxy/)
 })

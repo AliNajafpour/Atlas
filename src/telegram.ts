@@ -1,15 +1,15 @@
 import { TelegramClient, InputMedia, MemoryStorage, MtProxyTcpTransport, getMarkedPeerId, type Message } from '@mtcute/node'
 import { type Content, formattedText, type Prepared } from './content.js'
-import { AtlasError, checkChannel, parseProxy, type Profile, scheduleTime } from './policy.js'
+import { AtlasError, checkChannel, connectionName, parseProxy, type Profile, scheduleTime } from './policy.js'
 
 export function makeClient(config: Pick<Profile, 'apiId' | 'apiHash' | 'proxyLink'>, login = false) {
   return new TelegramClient({
     apiId: config.apiId, apiHash: config.apiHash,
     storage: new MemoryStorage(),
-    transport: new MtProxyTcpTransport(parseProxy(config.proxyLink)),
+    ...(config.proxyLink === null ? {} : { transport: new MtProxyTcpTransport(parseProxy(config.proxyLink)) }),
     disableUpdates: !login, logLevel: 0,
     reconnectionStrategy: state => state.consequentFails >= 3 ? false : 1000,
-    initConnectionOptions: { deviceModel: 'Atlas local MCP', appVersion: '0.1.0' },
+    initConnectionOptions: { deviceModel: 'Atlas local MCP', appVersion: '0.3.0' },
   })
 }
 
@@ -52,6 +52,7 @@ export class Channel {
     private client: TelegramClient,
     private username: string,
     private channelId: number,
+    private via: string,
   ) {}
 
   static async connect(config: Profile, username: string) {
@@ -60,7 +61,7 @@ export class Channel {
       await client.importSession(config.session)
       await client.connect()
       if ((await client.getMe()).id !== config.accountId) throw new AtlasError('Account identity mismatch.')
-      return new Channel(client, username, config.channelId)
+      return new Channel(client, username, config.channelId, connectionName(config.proxyLink))
     } catch (err) {
       await client.destroy()
       throw err
@@ -73,12 +74,12 @@ export class Channel {
 
   async info() {
     const { peer, info } = await this.authorize()
-    if (info.subscribers !== null) return info
+    if (info.subscribers !== null) return { ...info, via: this.via }
     const details = await this.client.getFullChat(peer)
     if (details.id !== this.channelId || details.full._ !== 'channelFull') {
       throw new AtlasError('Unexpected channel details.')
     }
-    return { ...info, subscribers: details.full.participantsCount ?? null }
+    return { ...info, via: this.via, subscribers: details.full.participantsCount ?? null }
   }
 
   async posts(before?: number, query?: string, limit = 100) {

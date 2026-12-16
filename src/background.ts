@@ -3,17 +3,17 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { formattedText, type Content, type Prepared } from './content.js'
-import { checkBinary, checkCache, savedLogin, workspace, type Run } from './gotd.js'
-import { AtlasError, parseProxy, scheduleTime } from './policy.js'
+import { checkBinary, checkCache, savedLogin, workspace, type LoginPrompt, type Run } from './gotd.js'
+import { AtlasError, connectionName, scheduleTime } from './policy.js'
 import type { Post } from './telegram.js'
-import { secret } from './setup.js'
+import { askProxy } from './setup.js'
 import { dataDir, loadEncrypted, saveEncrypted } from './vault.js'
 
 const filename = 'background.dpapi'
 const positive = z.int().positive()
 const profile = z.object({
-  accountId: positive, channelId: positive, session: z.base64().min(1),
-  proxyLink: z.string().min(1), storageKey: z.string().regex(/^[a-f0-9]{64}$/),
+  accountId: positive, channelId: z.int().nonnegative(), session: z.base64().min(1),
+  proxyLink: z.string().min(1).nullable(), storageKey: z.string().regex(/^[a-f0-9]{64}$/),
 })
 type BackgroundProfile = z.infer<typeof profile>
 const user = z.object({ id: positive, bot: z.literal(false) })
@@ -33,8 +33,18 @@ const receipt = z.object({ peer: z.string(), message_id: positive })
 export function hasBackground() { return existsSync(join(dataDir(), filename)) }
 export function loadBackground() {
   const result = profile.safeParse(loadEncrypted(filename))
-  if (!result.success) throw new AtlasError('Run Connect Atlas.cmd to connect in the background.')
+  if (!result.success) throw new AtlasError('Ask Atlas to connect Telegram first.')
   return result.data
+}
+
+export async function verifyAccount(run: Run, id: number) {
+  if (user.parse(await run(['whoami'])).id !== id) throw new AtlasError('Account identity mismatch.')
+}
+
+export async function checkAccount() {
+  const { accountId, session, proxyLink } = loadBackground()
+  await workspace(proxyLink, session, run => verifyAccount(run, accountId))
+  return connectionName(proxyLink)
 }
 
 export async function verifyBackground(run: Run, dir: string, accountId: number, pinned: number | undefined, username: string) {
@@ -53,26 +63,25 @@ export async function verifyBackground(run: Run, dir: string, accountId: number,
   return { username, id, administrator: true, subscribers: info.data.participants_count ?? null, mode: 'gotd' }
 }
 
-export async function setupBackground(username: string, proxyOnly = false) {
+export async function setupBackground(username: string, changeProxy?: typeof askProxy, prompt?: LoginPrompt) {
   checkBinary()
   const previous = hasBackground() ? loadBackground() : undefined
-  if (proxyOnly && !previous) throw new AtlasError('Run Connect Atlas.cmd first.')
-  console.log('Atlas | @' + username + ' | gotd CLI | MTProxy only')
-  console.log('This creates a separate Telegram user session. Only Atlas MCP tools are channel-restricted.')
-  const proxyLink = (await secret('Paste a t.me/proxy or tg://proxy link')).trim()
-  parseProxy(proxyLink)
-  await workspace(proxyLink, proxyOnly ? previous?.session : undefined, async (run, dir) => {
-    console.log('Connecting through MTProxy...')
-    const me = user.parse(await run([proxyOnly ? 'whoami' : 'login']))
+  if (changeProxy && !previous) throw new AtlasError('Run Connect Atlas.cmd first.')
+  if (previous?.channelId && !username) throw new AtlasError('Keep the original managed channel.')
+  if (!prompt) console.log('Atlas | Telegram user session')
+  const proxyLink = await (changeProxy ?? prompt?.proxy ?? askProxy)()
+  await workspace(proxyLink, changeProxy ? previous?.session : undefined, async (run, dir) => {
+    if (!prompt) console.log(proxyLink === null ? 'Connecting directly...' : 'Connecting through MTProxy...')
+    const me = user.parse(await run([changeProxy ? 'whoami' : 'login']))
     if (previous && me.id !== previous.accountId) throw new AtlasError('Use the original Telegram account.')
-    console.log('Verifying @' + username + ' and admin membership...')
-    const info = await verifyBackground(run, dir, me.id, previous?.channelId, username)
+    const info = username ? await verifyBackground(run, dir, me.id, previous?.channelId, username) : { id: 0 }
+    prompt?.signal.throwIfAborted()
     saveEncrypted(filename, profile.parse({
       accountId: me.id, channelId: info.id, session: savedLogin(dir), proxyLink,
       storageKey: previous?.storageKey ?? randomBytes(32).toString('hex'),
     }))
-    console.log('Connected to @' + username + '. No posts sent.')
-  })
+    if (!prompt) console.log('Connected. No posts sent.')
+  }, prompt)
 }
 
 export function readMessages(data: unknown, channelId: number, scheduled: boolean): Post[] {
@@ -117,19 +126,26 @@ export function postArgs(peer: string, post: Prepared, paths: string[]) {
   return ['send', '--peer', peer, ...html, ...delay, '--', text]
 }
 
+export async function downloadFile(run: Run, peer: string, id: number, dir: string) {
+  const path = join(dir, 'download.bin')
+  const data = await run(['download', peer, String(id), '--out', path])
+  z.object({ path: z.literal(path), size: positive.max(50 * 1024 * 1024) }).parse(data)
+  return readFileSync(path)
+}
+
 export class BackgroundChannel {
   constructor(private config: BackgroundProfile, private username: string) {}
 
   private async verified<T>(action: (run: Run, peer: string, dir: string, info: Awaited<ReturnType<typeof verifyBackground>>) => Promise<T>) {
     const { accountId, channelId, session, proxyLink } = this.config
     return workspace(proxyLink, session, async (run, dir) => {
-      if (user.parse(await run(['whoami'])).id !== accountId) throw new AtlasError('Account identity mismatch.')
+      await verifyAccount(run, accountId)
       const info = await verifyBackground(run, dir, accountId, channelId, this.username)
       return action(run, 'id:' + channelId, dir, info)
     })
   }
 
-  info() { return this.verified(async (_run, _peer, _dir, info) => ({ ...info, watch: this.watchState })) }
+  info() { return this.verified(async (_run, _peer, _dir, info) => ({ ...info, via: connectionName(this.config.proxyLink), watch: this.watchState })) }
   authorize() { return this.info() }
   private watchState: 'off' | 'starting' | 'connected' | 'stopped' = 'off'
   private watcher?: AbortController
@@ -204,10 +220,7 @@ export class BackgroundChannel {
 
   download(id: number) {
     return this.verified(async (run, peer, dir) => {
-      const path = join(dir, 'download.bin')
-      const data = await run(['download', peer, String(id), '--out', path])
-      z.object({ path: z.literal(path), size: positive.max(50 * 1024 * 1024) }).parse(data)
-      return readFileSync(path)
+      return downloadFile(run, peer, id, dir)
     })
   }
 

@@ -14,7 +14,8 @@ const digest = '8a9e954d7448defd05788179b7eee13d759f7555aaa513f27023967bbee3c6f1
 const output = z.object({ schema: z.literal(1), data: z.object({}).passthrough() })
 
 // Never use a default gotd account or the user's Telegram Desktop profile.
-export function proxyUrl(input: string) {
+export function proxyUrl(input: string | null) {
+  if (input === null) return undefined
   const { host, port, secret } = parseProxy(input)
   return 'tg://proxy?' + new URLSearchParams({ server: host, port: String(port), secret })
 }
@@ -27,18 +28,24 @@ export function checkBinary() {
 
 export type Run = (args: string[], watch?: Watch) => Promise<unknown>
 
+export type LoginPrompt = {
+  signal: AbortSignal
+  proxy: () => Promise<string | null>
+  qr: (path: string) => void
+  password: () => Promise<string>
+}
 type Watch = { signal: AbortSignal, ready: () => void, notify: (event: unknown) => void }
-function runCommand(dir: string, proxy: string, args: string[], watch?: Watch): Promise<unknown> {
+function runCommand(dir: string, proxy: string | undefined, args: string[], watch?: Watch, prompt?: LoginPrompt): Promise<unknown> {
   const login = args[0] === 'login'
   return new Promise((resolve, reject) => {
     const child = spawn(executable, ['-c', join(dir, 'config.yaml'), '-a', 'default', '-o', 'json', ...args], {
-      cwd: dir, windowsHide: true, shell: false, timeout: watch ? 0 : login ? 300000 : 90000, signal: watch?.signal,
+      cwd: dir, windowsHide: true, shell: false, timeout: watch ? 0 : login ? 300000 : 90000, signal: watch?.signal ?? prompt?.signal,
       env: {
         SystemRoot: process.env.SystemRoot, USERPROFILE: process.env.USERPROFILE, APPDATA: process.env.APPDATA,
         LOCALAPPDATA: process.env.LOCALAPPDATA, TEMP: dir, TMP: dir, TG_PROXY: proxy,
       },
     })
-    let stdout = '', stderr = ''
+    let stdout = '', stderr = '', qr = 0
     child.stdin.on('error', () => {})
     child.stdout.setEncoding('utf8').on('data', chunk => {
       stdout += chunk
@@ -62,24 +69,35 @@ function runCommand(dir: string, proxy: string, args: string[], watch?: Watch): 
       const token = stderr.match(/or open: (tg:\/\/login\?token=[\w=-]+)\r?\n/)
       if (token) {
         stderr = stderr.slice(stderr.indexOf(token[0]) + token[0].length)
-        void QRCode.toString(token[1]!, { type: 'terminal', small: true, margin: 2 }).then(code => {
+        if (prompt) {
+          const seq = ++qr
+          const file = join(dir, 'login-' + seq + '.png')
+          void QRCode.toBuffer(token[1]!, { width: 320, margin: 4 }).then(png => {
+            if (seq !== qr || child.exitCode !== null || prompt.signal.aborted) return
+            writeFileSync(file, png, { flag: 'wx', mode: 0o600 })
+            prompt.qr(file)
+          }).catch(() => child.kill())
+        } else void QRCode.toString(token[1]!, { type: 'terminal', small: true, margin: 2 }).then(code => {
           if (child.exitCode === null) process.stdout.write('\x1b[2J\x1b[HTelegram > Settings > Devices > Link Desktop Device\n' + code)
         }).catch(() => child.kill())
       }
       if (stderr.includes('2FA password:')) {
         stderr = ''
-        void secret('Telegram two-step verification password').then(password => {
+        qr++
+        void (prompt ? prompt.password() : secret('Telegram two-step verification password')).then(password => {
           child.stdin.write(password + '\n')
         }).catch(() => child.kill())
       }
     })
-    child.once('error', () => { if (!watch?.signal.aborted) reject(new AtlasError('Failed to launch the Atlas CLI.')) })
+    child.once('error', () => { if (!watch?.signal.aborted && !prompt?.signal.aborted) reject(new AtlasError('Failed to launch the Atlas CLI.')) })
     child.once('close', code => {
       if (watch?.signal.aborted) return resolve(null)
-      if (login) process.stdout.write('\x1b[2J\x1b[H')
+      qr++
+      if (prompt?.signal.aborted) return reject(new AtlasError('Login cancelled.'))
+      if (login && !prompt) process.stdout.write('\x1b[2J\x1b[H')
       if (code !== 0) {
         const rpc = stderr.match(/\b(?:FLOOD_WAIT_\d+|CHAT_ADMIN_REQUIRED|CHANNEL_PRIVATE|CHAT_WRITE_FORBIDDEN|SESSION_REVOKED|AUTH_KEY_UNREGISTERED|USERNAME_NOT_OCCUPIED|MESSAGE_NOT_MODIFIED|API_ID_INVALID)\b/)
-        reject(new AtlasError('Telegram command failed. ' + (rpc?.[0] ?? 'Check MTProxy and login. Check delivery before retrying a write.')))
+        reject(new AtlasError('Telegram command failed. ' + (rpc?.[0] ?? 'Check the connection and login. Check delivery before retrying a write.')))
         return
       }
       try { resolve(output.parse(JSON.parse(stdout)).data) }
@@ -93,7 +111,7 @@ function runCommand(dir: string, proxy: string, args: string[], watch?: Watch): 
 const suffix = 'default.user.' + createHash('md5').update('default:0:user:').digest('hex') + '.json'
 const sessionFile = 'gotd.session.' + suffix
 
-export async function workspace<T>(link: string, session: string | undefined, fn: (run: Run, dir: string) => Promise<T>) {
+export async function workspace<T>(link: string | null, session: string | undefined, fn: (run: Run, dir: string) => Promise<T>, prompt?: LoginPrompt) {
   const proxy = proxyUrl(link)
   checkBinary()
   if (!process.env.LOCALAPPDATA) throw new AtlasError('A Windows user profile is required.')
@@ -106,13 +124,13 @@ export async function workspace<T>(link: string, session: string | undefined, fn
     writeFileSync(join(dir, 'config.yaml'), '{}\n', { flag: 'wx' })
     if (session) writeFileSync(join(dir, sessionFile), Buffer.from(session, 'base64'), { flag: 'wx' })
     const run: Run = async (args, watch) => {
-      try { return await runCommand(dir, proxy, args, watch) }
+      try { return await runCommand(dir, proxy, args, watch, prompt) }
       catch (error) {
         const seconds = error instanceof AtlasError && error.message.match(/FLOOD_WAIT_(\d+)/)?.[1]
         // Only explicit rate-limit refusals of reads are safe to replay.
         if (!seconds || +seconds > 10 || !['whoami', 'admins', 'chat', 'history', 'context', 'search', 'reactions'].includes(args[0]!)) throw error
         await delay((+seconds + 1) * 1000)
-        return runCommand(dir, proxy, args)
+        return runCommand(dir, proxy, args, undefined, prompt)
       }
     }
     return await fn(run, dir)
@@ -127,10 +145,11 @@ export function savedLogin(dir: string) {
 }
 
 // gotd resolves id:N through a type cache. Refuse collisions with users or chats.
-export function checkCache(dir: string, id: number) {
+export function checkCache(dir: string, id: number, type: 'user' | 'chat' | 'channel' = 'channel') {
   const file = join(dir, 'gotd.peers.' + suffix)
   const { peers } = JSON.parse(readFileSync(file, 'utf8'))
-  if (!Object.hasOwn(peers, 'channel_:' + id) || Object.hasOwn(peers, 'users_:' + id) || Object.hasOwn(peers, 'chats_:' + id)) {
-    throw new AtlasError('Cannot confirm a unique channel ID. Access stopped.')
+  const kinds = { user: 'users_:', chat: 'chats_:', channel: 'channel_:' }
+  if (!Object.hasOwn(peers, kinds[type] + id) || Object.values(kinds).filter(k => Object.hasOwn(peers, k + id)).length !== 1) {
+    throw new AtlasError('Cannot confirm a unique chat ID. Access stopped.')
   }
 }

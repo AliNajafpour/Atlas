@@ -19,10 +19,9 @@ if not exist ".tools\tg.exe" (
 )
 node dist\cli.js install
 if errorlevel 1 goto failed
-echo Connected. Restart the selected MCP client.
 pause
 exit /b 0
 :failed
-echo Setup stopped. If you already scanned a QR, check Telegram Devices before retrying.
+echo Setup stopped. Check the error above.
 pause
 exit /b 1
