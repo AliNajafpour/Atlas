@@ -133,7 +133,9 @@ async function withDialog<T>(name: string, operation: 'read' | 'media' | 'review
       checkCache(dir, target.id, target.type)
     }
     if (operation === 'review') check()
-    return fn(target, async args => { check(); return run(args) }, dir, accountId)
+    const result = await fn(target, async args => { check(); return run(args) }, dir, accountId)
+    if (operation !== 'review') check()
+    return result
   })
 }
 
@@ -165,7 +167,7 @@ export async function chatAttachment(name: string, id: number) {
 }
 
 export async function changeChat(name: string, action: 'send' | 'edit' | 'delete', id: number | undefined, text: string | undefined,
-  review: (chat: Dialog, data: unknown, execute: () => Promise<unknown>) => Promise<unknown>) {
+  review: (chat: Dialog, data: unknown, execute: () => Promise<unknown>, original?: () => Promise<unknown>) => Promise<unknown>) {
   if ((action === 'send') !== (id === undefined) || (action === 'delete') !== (text === undefined) ||
       (text !== undefined && (!text.trim() || text.includes('\0')))) throw new AtlasError('Supply text for send/edit and a message ID for edit/delete.')
   return withDialog(name, 'review', async (chat, run, _, account) => {
@@ -176,14 +178,12 @@ export async function changeChat(name: string, action: 'send' | 'edit' | 'delete
       if (!message) throw new AtlasError('Only an outgoing message in this chat can be changed.')
       return message
     }
-    const before = id ? await original() : undefined
-    return review(chat, { before, text, deleteForEveryone: action === 'delete' }, async () => {
-      if (before && JSON.stringify(await original()) !== JSON.stringify(before)) throw new AtlasError('The message changed. Request another preview.')
+    return review(chat, { id, text, deleteForEveryone: action === 'delete' }, async () => {
       if (action === 'delete') {
         return z.object({ count: z.literal(1) }).parse(await run(['delete', '--yes', '--', address, String(id)]))
       }
       const args = action === 'edit' ? ['edit', '--', address, String(id), text!] : ['send', '--peer', address, '--', text!]
       return z.object({ peer: z.literal(address), message_id: z.int().positive() }).parse(await run(args))
-    })
+    }, id ? original : undefined)
   })
 }

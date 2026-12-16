@@ -127,8 +127,8 @@ export function createServer(username: string, context: (watch?: boolean) => Pro
       })
     localTool('change_chat_message', 'Only on explicit request. Send text, edit your outgoing message or delete it for everyone. Each change requires owner approval.', z.strictObject({
       chat, action: z.enum(['send', 'edit', 'delete']), id: messageId.optional(), text: z.string().min(1).max(4096).optional(), requestId,
-    }), false, async ({ chat, action, id, text, requestId }) => changeChat(chat, action, id, text, async (target, data, execute) =>
-      reviewedWrite(server, (await context(false)).store, profile, target, action, requestId, data, execute)))
+    }), false, async ({ chat, action, id, text, requestId }) => changeChat(chat, action, id, text, async (target, data, execute, original) =>
+      reviewedWrite(server, (await context(false)).store, profile, target, action, requestId, data, execute, [], original)))
   }
   tool('get_posts', 'Read posts newest first. Pass the last ID as before for older posts.', z.strictObject(pagination), true,
     async ({ before, count }, { channel }) => visible(await channel.posts(before, undefined, count)))

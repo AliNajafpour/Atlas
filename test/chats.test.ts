@@ -27,6 +27,7 @@ const history = { peer: group, messages: [
 function offline() {
   const config = { accountId: 7, channelId: 99, proxyLink: '', session: '', storageKey: '' }
   let access: Access = { mode: 'selected', rules: {} }
+  const thread = structuredClone(history)
   const run = vi.fn(async (args: string[]) => {
     if (args[0] === 'whoami') return me
     if (args[0] === 'chats') return { chats: [
@@ -35,7 +36,15 @@ function offline() {
       { peer: { ...group, name: 'Book Club', id: 60 } },
     ] }
     if (args[0] === 'send') return { peer: 'id:55', message_id: 88 }
-    if (args[0] === 'history' || args[0] === 'context') return history
+    if (args[0] === 'history' || args[0] === 'context') return thread
+    if (args[0] === 'edit') {
+      thread.messages.find(m => m.id === Number(args[3]))!.text = args[4]!
+      return { peer: 'id:55', message_id: Number(args[3]) }
+    }
+    if (args[0] === 'delete') {
+      thread.messages = thread.messages.filter(m => m.id !== Number(args[4]))
+      return { count: 1 }
+    }
     throw Error('Unexpected operation')
   })
   vi.spyOn(background, 'loadBackground').mockReturnValue(config)
@@ -43,7 +52,7 @@ function offline() {
   vi.spyOn(vault, 'saveEncrypted').mockImplementation((_, value) => { access = (value as { access: Access }).access })
   vi.spyOn(gotd, 'workspace').mockImplementation(async (_, __, fn) => fn(run, ''))
   vi.spyOn(gotd, 'checkCache').mockImplementation(() => {})
-  return { run, config, access: () => access }
+  return { run, config, thread, access: () => access }
 }
 
 it('scopes each read to an allowed peer and filters only the owner’s messages', async () => {
@@ -64,7 +73,7 @@ it('scopes each read to an allowed peer and filters only the owner’s messages'
 })
 
 it('requires owner approval for a persistent grant, then a separate review for each write', async () => {
-  const { run, config, access } = offline()
+  const { run, config, access, thread } = offline()
   const store = new Store(':memory:', randomBytes(32))
   const channel = new background.BackgroundChannel(config, '')
   const server = createServer('', async () => ({ store, channel, mediaRoot: '' }), true, ['read'], 'work', agentLogin())
@@ -88,10 +97,27 @@ it('requires owner approval for a persistent grant, then a separate review for e
     const send = { chat: group.key, action: 'send', text: '--peer other', requestId: 'example_1' }
     expect((await call('change_chat_message', send)).isError).toBe(true)
     expect((await call('request_chat_access', { ...args, level: 'review' })).isError).toBeFalsy()
-    await expect(changeChat(group.key, 'delete', 2, undefined, vi.fn())).rejects.toThrow(/outgoing/)
+    const otherSender = await call('change_chat_message', { chat: group.key, action: 'delete', id: 2, requestId: 'wrong_sender' })
+    expect(otherSender.isError).toBe(true)
     for (let i = 0; i < 2; i++) expect((await call('change_chat_message', send)).isError).toBeFalsy()
     expect(run.mock.calls.filter(([a]) => a[0] === 'send')).toEqual([[['send', '--peer', 'id:55', '--', '--peer other']]])
     expect(confirm).toHaveBeenCalledTimes(4)
+    for (const action of ['edit', 'delete']) {
+      const payload = { chat: group.key, action, id: 3, requestId: 'repeat_' + action, ...(action === 'edit' ? { text: 'revised' } : {}) }
+      const first = await call('change_chat_message', payload)
+      expect(first.isError).toBeFalsy()
+      expect(await call('change_chat_message', payload)).toEqual(first)
+      expect(run.mock.calls.filter(([args]) => args[0] === action)).toHaveLength(1)
+      expect((await call('change_chat_message', { ...payload, id: 1 })).isError).toBe(true)
+    }
+    expect(confirm).toHaveBeenCalledTimes(6)
+    confirm.mockImplementationOnce(async () => {
+      thread.messages[0]!.text = 'changed outside Atlas'
+      return { action: 'accept' as const, content: { approve: true } }
+    })
+    const changed = await call('change_chat_message', { chat: group.key, action: 'delete', id: 1, requestId: 'changed_1' })
+    expect(changed.isError).toBe(true)
+    expect(thread.messages.some(m => m.id === 1)).toBe(true)
     await expect(changeChat(group.key, 'send', undefined, 'hi', async (_, __, execute) => {
       access().rules[group.key] = 'blocked'
       return execute()
@@ -138,4 +164,15 @@ it('reports the saved route without exposing it or accepting changes from the ag
     expect(JSON.stringify(saved)).not.toContain(link)
   }
   expect(loginInput.safeParse({ action: 'start', noProxy: true }).success).toBe(false)
+})
+
+it('discards an in-flight read if access is revoked before Telegram responds', async () => {
+  const { access, run } = offline()
+  access().rules[group.key] = 'read'
+  const reply = run.getMockImplementation()!
+  run.mockImplementation(async args => {
+    if (args[0] === 'history') access().rules[group.key] = 'blocked'
+    return reply(args)
+  })
+  await expect(readChat(group.key)).rejects.toThrow(/permission/)
 })

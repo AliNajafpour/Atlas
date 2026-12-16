@@ -58,7 +58,7 @@ export class Store {
     return record.result
   }
 
-  async once<T>(id: string, fingerprint: string, execute: () => Promise<T>, duplicates: string[] = [], approval?: string): Promise<T> {
+  async once<T>(id: string, fingerprint: string, execute: () => Promise<T>, duplicates: string[] = [], approval?: { key: string, fingerprint: string }): Promise<T> {
     this.purge()
     const key = 'write:' + id
     this.db.exec('BEGIN IMMEDIATE')
@@ -68,7 +68,7 @@ export class Store {
         this.db.exec('COMMIT')
         return prior
       }
-      if (approval && (this.get(approval) !== fingerprint || !this.delete(approval))) throw new AtlasError('Approval missing or expired.')
+      if (approval && (this.get(approval.key) !== approval.fingerprint || !this.delete(approval.key))) throw new AtlasError('Approval missing or expired.')
       if (duplicates.some(k => this.get('duplicate:' + k))) throw new AtlasError('Already submitted within 48 hours. Check the channel and scheduled queue.')
       this.set(key, { fingerprint, pending: true })
       for (const k of duplicates) this.set('duplicate:' + k, id, 2 * day)

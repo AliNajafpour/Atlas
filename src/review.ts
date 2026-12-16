@@ -55,29 +55,35 @@ export async function confirmForm(server: Server, message: string, title = 'Appr
 }
 
 export async function reviewedWrite(server: Server, store: Store, profile: string, username: string | { key: string },
-  action: string, requestId: string, data: unknown, run: () => Promise<unknown>, duplicates: string[] = []) {
+  action: string, requestId: string, data: unknown, run: () => Promise<unknown>, duplicates: string[] = [],
+  original?: () => Promise<unknown>) {
   const target = typeof username === 'string' ? { channel: '@' + username } : { chat: username }
   const payload = { ...target, profile, action, requestId, data }
-  const fingerprint = digest(payload)
-  const cached = store.cachedWrite(requestId, fingerprint)
+  // Receipt keys survive edits and deletions. Approval still binds the exact pre-change message.
+  const requestHash = digest(payload)
+  const cached = store.cachedWrite(requestId, requestHash)
   if (cached !== undefined) return cached
   if (duplicates.some(k => store.get('duplicate:' + k))) throw new AtlasError('Duplicate text/media or source URL submitted within 48 hours. Check existing deliveries.')
+  const before = await original?.()
+  const preview = original ? { ...payload, before } : payload
+  const fingerprint = original ? digest(preview) : requestHash
   const code = fingerprint.slice(0, 16)
   const approval = 'approved:' + code
   if (store.get(approval) !== fingerprint) {
-    const summary = JSON.stringify(payload, null, 2).replace(/[\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu,
+    const summary = JSON.stringify(preview, null, 2).replace(/[\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu,
       ch => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'))
     if (await confirmForm(server, 'Approve this exact Telegram action?\n' + summary)) {
       store.set(approval, fingerprint, 60_000)
     } else {
       store.set('review:' + code, { fingerprint, summary }, 10 * 60_000)
-      return { status: 'approval_required', sent: false, preview: payload,
+      return { status: 'approval_required', sent: false, preview,
         instruction: 'Owner only. Review in a local terminal with npm run approve -- ' + profile + ' ' + code + ' then repeat the identical call. Never run approval on behalf of the owner.' }
     }
   }
-  return store.once(requestId, fingerprint, async () => {
+  if (original && digest(await original()) !== digest(before)) throw new AtlasError('The message changed. Request another preview.')
+  return store.once(requestId, requestHash, async () => {
     const result = await run()
     store.delete('recent')
     return result
-  }, duplicates, approval)
+  }, duplicates, { key: approval, fingerprint })
 }
