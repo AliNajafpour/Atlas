@@ -3,7 +3,7 @@ import { rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
-import { hasBackground, loadBackground, setupBackground } from './background.js'
+import { checkAccount, hasBackground, loadBackground, setupBackground } from './background.js'
 import { policy } from './chats.js'
 import { AtlasError, connectionName, safeError, settings, usernameSchema, type Settings } from './policy.js'
 import { profileName, saveEncrypted } from './vault.js'
@@ -83,10 +83,38 @@ export async function chooseConnection(channel?: string, signal?: AbortSignal) {
 }
 
 export const loginInput = z.strictObject({
-  action: z.enum(['status', 'start', 'cancel']).default('status'),
+  action: z.enum(['status', 'health', 'start', 'reconnect', 'cancel']).default('status'),
   channel: usernameSchema.optional().describe('Optional managed channel without @ for first login only. Leave out for chats only.'),
 })
-export function agentLogin(prior?: Settings) {
+async function health(config: Settings) {
+  let saved, access
+  try {
+    saved = loadBackground()
+    access = policy(saved.accountId)
+  } catch {
+    return { status: 'profile_unavailable', verified: false, message: 'Unlock or restore this profile in the original OS account. Use a new profile if the binding is lost.' }
+  }
+  const info = { profile: profileName(), via: connectionName(saved.proxyLink), channel: config.username || undefined,
+    access: access.mode, rules: Object.keys(access.rules).length,
+    expiresAt: access.modeUntil ? new Date(access.modeUntil).toISOString() : undefined }
+  try {
+    await checkAccount(saved, config.username)
+    return { ...info, status: 'configured', verified: true, checkedAt: new Date().toISOString() }
+  } catch (error) {
+    const reason = safeError(error)
+    const expired = /expired or revoked|SESSION_(REVOKED|EXPIRED)|AUTH_KEY_(INVALID|UNREGISTERED)/i.test(reason)
+    const blocked = /identity mismatch|administrator|CHANNEL_PRIVATE|CHAT_ADMIN_REQUIRED|USERNAME_NOT_OCCUPIED/i.test(reason)
+    const wait = reason.match(/FLOOD_WAIT_(\d+)/)?.[1]
+    const status = expired ? 'reconnect_required' : blocked ? 'identity_check_failed' : wait ? 'rate_limited' : 'unreachable'
+    const message = expired ? 'Ask the owner to reconnect the original account with action reconnect. Never ask for secrets in chat.'
+      : blocked ? 'Verify the original account, managed channel and admin rights. Access was stopped.'
+      : wait ? 'Wait ' + wait + ' seconds before checking again.'
+      : 'Check network access and the saved route. Retry health before reconnecting. Use npm run proxy -- ' + profileName() + ' to change the route.'
+    return { ...info, status, verified: false, checkedAt: new Date().toISOString(), message }
+  }
+}
+
+export function agentLogin(prior?: Settings, reset?: () => Promise<void>) {
   let state = prior ? 'configured' : 'disconnected'
   let qr: string | undefined
   let message = ''
@@ -101,24 +129,42 @@ export function agentLogin(prior?: Settings) {
     await task
   }
   async function call({ action, channel }: z.infer<typeof loginInput>) {
-    if (prior) {
-      const { accountId, proxyLink } = loadBackground()
-      const access = policy(accountId)
-      return { status: 'configured', profile: profileName(), via: connectionName(proxyLink), channel: prior.username || undefined, access: access.mode,
-        rules: Object.keys(access.rules).length, message: message || 'Saved login found. No new Telegram session was opened.' }
+    if (action === 'cancel') {
+      if (!active) return { status: state, message: 'No login in progress.' }
+      await cancel()
+      return { status: state, message }
     }
-    if (action === 'cancel') await cancel()
-    if (action === 'start' && !active) {
-      if (hasBackground()) throw new AtlasError('Existing login found. Restart Atlas or repair this profile in the terminal.')
-      const config = settings.parse({ username: channel ?? '', mode: 'background', permissions: ['read'] })
+    if (!active && prior && action === 'status' && state === 'failed') {
+      state = 'configured'
+      return { status: 'failed', verified: false, message }
+    }
+    if (!active && prior && action !== 'reconnect') return health(prior)
+    if (!active && (action === 'start' || action === 'reconnect')) {
+      const saved = hasBackground() ? loadBackground() : undefined
+      if (prior && !saved) throw new AtlasError('Missing account binding. Restore the saved profile or connect a new profile.')
+      if (!saved && action === 'reconnect') throw new AtlasError('No previous session. Use start to connect.')
+      const username = prior?.username ?? saved?.username ?? channel ?? ''
+      if (channel && channel !== username) throw new AtlasError('Use the original managed channel.')
+      if (saved?.channelId && !username) throw new AtlasError('Specify the original managed channel to recover this profile.')
+      const config = prior ?? settings.parse({ username, mode: 'background', permissions: ['read'] })
+      if (saved && !prior && action === 'start') {
+        const result = await health(config)
+        if (result.verified) {
+          saveEncrypted('settings.dpapi', config)
+          prior = config
+          state = 'configured'
+          return { ...result, message: 'Recovered the saved profile. Restart the MCP to reload its tools.' }
+        }
+        return result
+      }
       const controller = active = new AbortController()
       const signal = controller.signal
-      state = 'proxy'
-      message = 'Use the local Atlas prompt to enter an MTProxy link or check No proxy. Poll status for the QR.'
+      state = saved ? 'connecting' : 'proxy'
+      message = saved ? 'Reconnecting the original account on the saved route. Scan the new QR in Telegram.' : 'Use the local Atlas prompt to enter an MTProxy link or check No proxy. Poll status for the QR.'
       task = setupBackground(config.username, undefined, {
         signal,
         proxy: async () => {
-          const link = await chooseConnection(channel, signal)
+          const link = saved ? saved.proxyLink : await chooseConnection(config.username, signal)
           state = 'connecting'
           message = 'Waiting for Telegram. Poll status.'
           return link
@@ -135,11 +181,12 @@ export function agentLogin(prior?: Settings) {
           message = 'Enter the Telegram two-step password only in the local Atlas prompt. Never paste it in chat.'
           return localPrompt('Enter your Telegram two-step verification password. Atlas passes it to the local Telegram client once.', 'password', signal)
         },
-      }).then(() => {
-        saveEncrypted('settings.dpapi', config)
+      }).then(async () => {
+        if (!prior) saveEncrypted('settings.dpapi', config)
+        if (saved) await reset?.()
         prior = config
         state = 'configured'
-        message = 'Connected. Ask which chats to allow.' + (channel ? ' Restart the MCP for managed channel tools.' : '')
+        message = saved ? 'Reconnected. Existing permissions are unchanged.' : 'Connected. Ask which chats to allow.' + (config.username ? ' Restart the MCP for managed channel tools.' : '')
       }).catch(err => {
         state = signal.aborted ? 'cancelled' : 'failed'
         message = signal.aborted ? 'Login cancelled.' : safeError(err)
@@ -148,9 +195,11 @@ export function agentLogin(prior?: Settings) {
         active = undefined
         clearQR()
       })
-    } else if (action === 'status' && active && !qr) {
+    } else if ((action === 'status' || action === 'health') && active && !qr) {
       await Promise.race([task, delay(2500, undefined, { ref: false })])
     }
+    if (!active && !prior && state === 'disconnected') return { status: 'disconnected', verified: false,
+      message: hasBackground() ? 'Incomplete setup. Use start to verify and recover the saved profile.' : 'Ask the owner to start sign-in.' }
     const qrImage = qr ? '![Scan in Telegram](<' + qr.replaceAll('\\', '/') + '>)' : undefined
     return { status: state, qrImage, message }
   }

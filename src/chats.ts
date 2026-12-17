@@ -1,6 +1,8 @@
+import { createHash } from 'node:crypto'
+import type { Store } from './store.js'
 import { z } from 'zod'
 import { AtlasError } from './policy.js'
-import { checkCache, workspace, type Run } from './gotd.js'
+import { checkCache, restorePeers, snapshotPeers, workspace, type Run } from './gotd.js'
 import { downloadFile, loadBackground, verifyAccount } from './background.js'
 import { loadEncrypted, saveEncrypted } from './vault.js'
 
@@ -9,31 +11,53 @@ type Peer = z.infer<typeof peer>
 export type Dialog = Peer & { key: string }
 const accessFile = 'dialogs.dpapi'
 export const chatLevel = z.enum(['blocked', 'read', 'media', 'review'])
+export const grantMinutes = z.int().min(1).max(10_080)
+const chatKey = z.string().regex(/^(user|chat|channel):[1-9]\d{0,15}$/)
 export const accessSchema = z.strictObject({
   mode: z.enum(['selected', 'on-demand']),
-  rules: z.record(z.string().regex(/^(user|chat|channel):[1-9]\d{0,15}$/), chatLevel),
+  modeUntil: z.int().positive().optional(),
+  rules: z.record(chatKey, z.union([chatLevel, z.strictObject({ level: chatLevel, until: z.int().positive() })])),
 })
 export type Access = z.infer<typeof accessSchema>
 export function policy(account: number): Access {
   const saved = loadEncrypted(accessFile)
   if (saved === undefined) return { mode: 'selected', rules: {} }
   const record = z.object({ account: z.literal(account), access: accessSchema }).parse(saved)
-  return record.access
+  const access = record.access
+  if (access.modeUntil !== undefined && Date.now() >= access.modeUntil) {
+    access.mode = 'selected'
+    delete access.modeUntil
+  }
+  return access
 }
 export function saveAccess(account: number, access: Access) {
   saveEncrypted(accessFile, { account, access: accessSchema.parse(access) })
 }
 
 export function level(access: Access, key: string) {
-  return access.rules[key] ?? (access.mode === 'on-demand' ? 'review' : 'blocked')
+  const rule = access.rules[key]
+  if (typeof rule === 'object') return Date.now() < rule.until ? rule.level : 'blocked'
+  return rule ?? (access.mode === 'on-demand' && (!access.modeUntil || Date.now() < access.modeUntil) ? 'review' : 'blocked')
 }
 
-export async function listDialogs(run: Run) {
+export function describeAccess(account: number) {
+  const access = policy(account)
+  return {
+    mode: access.mode, expiresAt: access.modeUntil ? new Date(access.modeUntil).toISOString() : undefined,
+    chats: Object.entries(access.rules).map(([chat, rule]) => ({
+      chat, level: level(access, chat), expiresAt: typeof rule === 'object' ? new Date(rule.until).toISOString() : undefined,
+    })),
+  }
+}
+
+async function listDialogs(run: Run) {
+  let limited = false
   const dialogs = new Map<string, Dialog>()
   // ponytail: gotd lacks dialog cursors. Use a paginated adapter for folders over 1,000 dialogs.
   for (const archived of [false, true]) {
     const result = z.object({ chats: z.array(z.object({ peer: z.unknown() })).nullable() })
       .parse(await run(['chats', 'list', '--limit', '1000', ...(archived ? ['--archived'] : [])]))
+    if (result.chats?.length === 1000) limited = true
     for (const item of result.chats ?? []) {
       const p = peer.safeParse(item.peer)
       if (!p.success) continue
@@ -41,7 +65,7 @@ export async function listDialogs(run: Run) {
       dialogs.set(key, { ...p.data, key })
     }
   }
-  return [...dialogs.values()]
+  return { items: [...dialogs.values()], limited }
 }
 function normalized(value: string) {
   return value.normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}\p{Cf}]+/gu, ' ').trim()
@@ -56,7 +80,7 @@ export function matches(dialogs: Dialog[], name: string, exact: boolean) {
 }
 
 const history = z.object({
-  peer: z.object({ type: z.string(), id: z.int() }),
+  peer: z.object({ type: z.string(), id: z.int(), name: z.string().optional(), username: z.string().optional() }),
   messages: z.array(z.object({
     id: z.int().positive(), date: z.int().positive(), out: z.boolean(),
     from: z.object({ type: z.string(), id: z.int() }).optional(),
@@ -74,17 +98,46 @@ export function messages(data: unknown, dialog: Peer, account: number) {
   })).sort((a,b) => b.id - a.id)
 }
 
-async function dialogs<T>(owner: boolean, fn: (items: Dialog[], run: Run, dir: string, id: number) => Promise<T>) {
+type Lookup = { store: Store, refresh?: boolean }
+type Index = { scope: string, items: Dialog[], peers: string, limited: boolean, indexedAt: string }
+const indexKey = 'chat-index'
+
+async function dialogs<T>(owner: boolean,
+  fn: (items: Dialog[], run: Run, dir: string, id: number, meta: { cached: boolean, limited: boolean, indexedAt: string }) => Promise<T>,
+  lookup?: Lookup, name?: string) {
   const { accountId, session, proxyLink, channelId } = loadBackground()
   const access = policy(accountId)
-  if (!owner && access.mode === 'selected' && !Object.values(access.rules).some(v => v !== 'blocked')) {
+  if (!owner && access.mode === 'selected' && !Object.keys(access.rules).some(k => level(access, k) !== 'blocked')) {
     throw new AtlasError('Ask the owner for chat access with request_chat_access first.')
   }
   return workspace(proxyLink, session, async (run, dir) => {
     await verifyAccount(run, accountId)
-    const items = (await listDialogs(run)).filter(p => p.key !== 'channel:' + channelId)
     const current = policy(accountId)
-    return fn(owner ? items : items.filter(p => level(current, p.key) !== 'blocked'), run, dir, accountId)
+    const visible = (items: Dialog[], rules: Access) => items.filter(p =>
+      p.key !== 'channel:' + channelId && (owner || level(rules, p.key) !== 'blocked'))
+    const scope = createHash('sha256').update(JSON.stringify([accountId, channelId, session, current])).digest('hex')
+    const index = lookup && !lookup.refresh ? lookup.store.get<Index>(indexKey) : undefined
+    if (index?.scope === scope) {
+      const items = visible(index.items, current)
+      if (!name || matches(items, name, true).length) {
+        if (name) restorePeers(dir, index.peers)
+        return fn(items, run, dir, accountId, { cached: true, limited: index.limited, indexedAt: index.indexedAt })
+      }
+    }
+    const result = await listDialogs(run)
+    const indexedAt = new Date().toISOString()
+    const latest = policy(accountId)
+    const items = visible(result.items, latest)
+    if (lookup && JSON.stringify(current) === JSON.stringify(latest)) {
+      const peers = snapshotPeers(dir, items)
+      const now = Date.now()
+      let end = Math.min(now + 5 * 60_000, latest.modeUntil ?? Infinity)
+      for (const rule of Object.values(latest.rules)) {
+        if (typeof rule === 'object' && rule.until > now) end = Math.min(end, rule.until)
+      }
+      if (peers && end > now) lookup.store.set(indexKey, { scope, items, peers, limited: result.limited, indexedAt }, end - now)
+    }
+    return fn(items, run, dir, accountId, { cached: false, limited: result.limited, indexedAt })
   })
 }
 
@@ -94,37 +147,50 @@ function resolveChat(items: Dialog[], name: string) {
   return found[0]!
 }
 
-export function findChats(name: string) {
-  return dialogs(false, async items => matches(items, name, false).slice(0, 20))
+export function findChats(name: string, lookup?: Lookup, offset = 0) {
+  return dialogs(false, async (items, _, __, ___, meta) => {
+    const found = matches(items, name, false)
+    return { chats: found.slice(offset, offset + 20), nextOffset: found.length > offset + 20 ? offset + 20 : null, ...meta }
+  }, lookup)
 }
 
-export async function requestAccess(input: { mode?: Access['mode'], chat?: string, level?: z.infer<typeof chatLevel> },
+export async function requestAccess(input: { mode?: Access['mode'], chat?: string, level?: z.infer<typeof chatLevel>, minutes?: number },
   confirm: (summary: string) => Promise<void>) {
-  if (input.mode && !input.chat && !input.level) {
+  const { mode, chat, level: grant } = input
+  const minutes = grantMinutes.optional().parse(input.minutes)
+  if (minutes && (mode === 'selected' || grant === 'blocked')) throw new AtlasError('Only grants can be temporary.')
+  const expiry = () => minutes ? Date.now() + minutes * 60_000 : undefined
+  const duration = minutes ? ' For ' + minutes + ' minutes, then ' + (mode ? 'return to selected chats.' : 'block this chat even in on-demand mode.') : ' Until you change it.'
+  if (mode && !chat && !grant) {
     const { accountId } = loadBackground()
-    await confirm(input.mode === 'on-demand'
-      ? 'Allow the connected agent to read and download from ALL chats on request? Per-chat restrictions remain. Each write still requires review.'
-      : 'Restrict access to individually allowed chats? Other chats will be blocked.')
-    saveAccess(accountId, { ...policy(accountId), mode: input.mode })
-    return { mode: input.mode }
+    await confirm((mode === 'on-demand'
+      ? 'Allow reads and downloads from ALL chats on request? Individual restrictions remain. Each write still needs approval.'
+      : 'Restrict access to individually allowed chats? Other chats will be blocked.') + duration)
+    const modeUntil = expiry()
+    saveAccess(accountId, { ...policy(accountId), mode, modeUntil })
+    return { mode, expiresAt: modeUntil ? new Date(modeUntil).toISOString() : undefined }
   }
-  const { chat, level: grant } = input
-  if (!chat || !grant || input.mode) throw new AtlasError('Specify mode alone, or chat and level together.')
+  if (!chat || !grant || mode) throw new AtlasError('Specify mode alone, or chat and level together.')
+  const save = async (account: number, key: string, label: string) => {
+    const explanations = { blocked: 'Block access', read: 'Read messages', media: 'Read and download', review: 'Read, download and request individually approved writes' }
+    await confirm(explanations[grant] + ' for this chat?' + duration + '\n' + label)
+    const access = policy(account)
+    const until = expiry()
+    access.rules[key] = until ? { level: grant, until } : grant
+    saveAccess(account, access)
+    return { chat: key, level: grant, expiresAt: until ? new Date(until).toISOString() : undefined }
+  }
+  if (grant === 'blocked' && chatKey.safeParse(chat).success) return save(loadBackground().accountId, chat, chat)
   return dialogs(true, async (items, _, __, account) => {
     const p = resolveChat(items, chat)
-    const explanations = { blocked: 'Block access', read: 'Read messages', media: 'Read and download', review: 'Read, download and request individually approved writes' }
     const label = JSON.stringify(p).replace(/[\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu, '')
-    await confirm(explanations[grant] + ' for this chat?\n' + label)
-    const access = policy(account)
-    access.rules[p.key] = grant
-    saveAccess(account, access)
-    return { chat: p.key, level: grant }
+    return save(account, p.key, label)
   })
 }
 
 async function withDialog<T>(name: string, operation: 'read' | 'media' | 'review',
-  fn: (dialog: Dialog, run: Run, dir: string, accountId: number) => Promise<T>) {
-  return dialogs(false, async (items, run, dir, accountId) => {
+  fn: (dialog: Dialog, run: Run, dir: string, accountId: number) => Promise<T>, lookup?: Lookup) {
+  return dialogs(false, async (items, run, dir, accountId, meta) => {
     const target = resolveChat(items, name)
     const check = () => {
       const current = level(policy(accountId), target.key)
@@ -133,13 +199,26 @@ async function withDialog<T>(name: string, operation: 'read' | 'media' | 'review
       checkCache(dir, target.id, target.type)
     }
     if (operation === 'review') check()
-    const result = await fn(target, async args => { check(); return run(args) }, dir, accountId)
+    const result = await fn(target, async args => {
+      check()
+      const data = await run(args)
+      if (meta.cached && (args[0] === 'history' || args[0] === 'context')) {
+        const live = history.parse(data)
+        const identity = peer.safeParse(live.peer)
+        if (live.messages?.length && (!identity.success || identity.data.id !== target.id ||
+            identity.data.type !== target.type || !matches([{ ...identity.data, key: target.key }], name, true).length)) {
+          lookup?.store.delete(indexKey)
+          throw new AtlasError('Chat identity changed. Refresh the chat list before retrying.')
+        }
+      }
+      return data
+    }, dir, accountId)
     if (operation !== 'review') check()
     return result
-  })
+  }, lookup, name)
 }
 
-export async function readChat(name: string, mine = false, count = 5, query = '', before?: number) {
+export async function readChat(name: string, mine = false, count = 5, query = '', before?: number, lookup?: Lookup) {
   return withDialog(name, 'read', async (dialog, run, _, account) => {
     const result = []
     const address = 'id:' + dialog.id
@@ -154,7 +233,7 @@ export async function readChat(name: string, mine = false, count = 5, query = ''
       before = batch.at(-1)!.id
     }
     return { dialog, messages: result, nextBefore: before }
-  })
+  }, lookup)
 }
 
 export async function chatAttachment(name: string, id: number) {
@@ -162,7 +241,7 @@ export async function chatAttachment(name: string, id: number) {
     const address = 'id:' + dialog.id
     const batch = messages(await run(['context', address, String(id), '--radius', '2']), dialog, account)
     if (!batch.some(m => m.id === id && m.media)) throw new AtlasError('No attachment in this chat at that ID.')
-    return downloadFile(run, address, id, dir)
+    return { chat: dialog.key, bytes: await downloadFile(run, address, id, dir) }
   })
 }
 

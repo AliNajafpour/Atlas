@@ -36,7 +36,9 @@ Review the session in Telegram Devices. New profiles start with no chat access. 
 
 - To change a connection, run `npm run proxy -- personal` from the Atlas folder. The Windows background profile opens the same checkbox. Restart the MCP after verification to reload the route for channels and watchers.
 - For terminal sign-in, run `npm run background -- personal ExampleFeed`. For chats only, use `npm run background -- personal` and leave the channel name empty. In terminal connection prompts, enter an MTProxy link or type `DIRECT` in uppercase.
-- Ask your agent to check `connect_telegram` with `status` to see the saved route. Run `npm run doctor -- personal` for a live check.
+- Ask **“Is Atlas connected to Telegram?”** or run `npm run doctor -- personal`. After setup, both `health` and `status` on `connect_telegram` verify the live account and any pinned channel. Look for `verified: true`, the check time and the route.
+- If a session was revoked, ask **“Reconnect my original Telegram account.”** The `reconnect` action reuses the saved route and checks the account and channel before replacing the login. A failed account check leaves the old session and permissions in place. Atlas never starts a new login in response to a health check.
+- For a network failure, check the route and retry. For a rate limit, wait the reported interval. For an identity error, check the original account and channel administration rights. If an interrupted first sign-in left a saved session, `start` can verify it and restore the initial read-only configuration.
 
 The agent calls `connect_telegram` with `start`, then `status` until sign-in finishes. Use `cancel` to stop. An existing profile reuses its saved login. For inline QR display the client must render local Markdown images. If the QR expires, poll again. Atlas removes the local image on rotation, completion or cancellation. Clients may cache images. If login stops after scanning, check Telegram Devices for an unused session.
 
@@ -46,6 +48,9 @@ New profiles start in **selected** mode with no chat access. The managed channel
 
 | Ask your agent | What happens after approval |
 | --- | --- |
+| “Allow Book Club read access for 30 minutes.” | A timed grant starts when approved. The chat is blocked after 30 minutes, including in on-demand mode |
+| “Enable on-demand access for 15 minutes.” | On-demand access automatically returns to selected mode after 15 minutes. Individual restrictions still apply |
+| “Show my access rules and recent activity.” | The agent requests separate approval to share the current access report |
 | “Allow read-only access to Book Club.” | `read` allows history and text search for that chat |
 | “Allow downloads in Book Club.” | `media` adds individual attachment downloads |
 | “Let me send reviewed messages in Book Club.” | `review` also allows requests to send, edit your own message or delete it for everyone. Each action needs a separate approval |
@@ -53,9 +58,23 @@ New profiles start in **selected** mode with no chat access. The managed channel
 | “Enable on-demand chat access.” | The agent can read, search and download from all available dialogs unless restricted individually. Writes still require approval |
 | “Switch back to selected chats.” | Only individually allowed chats remain accessible |
 
+Set `minutes` on `request_chat_access` for a grant of 1 to 10,080 minutes (seven days). Omit it to save a rule until changed. A timed rule replaces the previous setting at the same scope. Expiry uses the local clock and survives restarts. You can block a known typed key while offline. The owner must approve every change.
+
 Permissions persist per profile. The server receives tool calls and cannot independently verify which ones came from a human. Choose selected mode to enforce a short allowlist. On-demand mode relies on your agent to act only on explicit requests. Permission changes require an owner decision through `request_chat_access`.
 
-Try **“What were my last five messages in Book Club?”** The agent can use `find_chats` to find a name and `read_chat` with `mine` to filter by sender. Specify a unique @username or exact typed key if names collide. The Windows CLI labels both supergroups and channels as `channel`. Atlas checks up to 1,000 current and 1,000 archived dialogs per lookup. The local CLI receives dialog previews while resolving names. Atlas discards those previews. Chat history stays out of the managed channel archive and watcher. Search covers a bounded page per call, continuing with `nextBefore`. Downloads and content returned to the MCP host can persist locally or in chat history.
+### Access report and activity
+
+Run `npm run access -- personal` to see the effective rules and expiry times, or `npm run activity -- personal` to see the 20 most recent records. The `review_chat_access` tool asks for owner approval before returning rules and up to 30 events to the MCP client.
+
+Atlas encrypts the activity log in the local profile database. It keeps operation names, timestamps, outcomes, and available chat keys and grant expiry times for 30 days. It excludes message text, search terms, raw errors, credentials and QR codes. Records cover validated MCP operations on a connected profile except login polling, plus terminal chat searches, reads and permission changes. A completed record means the tool returned successfully. It may have returned an existing receipt. The log is local and best effort, so use Telegram to verify uncertain deliveries.
+
+### Faster chat lookup
+
+Try **“What were my last five messages in Book Club?”** The agent can use `find_chats` to find a name and `read_chat` with `mine` to filter by sender. Specify a unique @username or exact typed key if names collide. The Windows CLI labels both supergroups and channels as `channel`. Atlas checks up to 1,000 current and 1,000 archived dialogs per fresh lookup. It caches only allowed names, usernames, chat keys and the numeric routing data Telegram needs in the encrypted profile database for up to five minutes. It excludes phone mappings, previews and message history. Each request verifies the account and checks current permissions. Writes, downloads and approval requests use fresh lookups.
+
+In v0.4.0, `find_chats` returns an object instead of an array. Read the `chats` field and pass `nextOffset` as `offset` to continue in pages of 20. If `limited` is true, a folder reached the upstream limit and results may be incomplete. Use `refresh: true` with `find_chats` or `read_chat` after renames, new chats or a stale lookup.
+
+The local CLI receives dialog previews while resolving names. Atlas discards those previews. Chat history stays out of the managed channel archive and watcher. Search covers a bounded page per call, continuing with `nextBefore`. Downloads and content returned to the MCP host can persist locally or in chat history.
 
 ## Managed channel setup
 
@@ -136,6 +155,6 @@ To disconnect, stop Atlas, revoke the associated session in Telegram Devices and
 
 ## Verification
 
-`npm test` runs offline checks with mocked Telegram writes. `node scripts/smoke.mjs work` checks the MCP tool list and saved settings for chat profiles. For a managed channel it also refreshes the archive using read-only Telegram calls. Run `npm run release` to stage a source distribution from an explicit file list. Never package live profiles or personal materials.
+`npm test` runs offline checks with mocked Telegram writes. `node scripts/smoke.mjs work` checks the MCP tool list and live account for chat profiles. For a managed channel it also refreshes the archive using read-only Telegram calls. Run `npm run release` to stage a source distribution from an explicit file list. Never package live profiles or personal materials.
 
 MIT license.

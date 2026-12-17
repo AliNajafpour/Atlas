@@ -1,7 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { unlinkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, unlinkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import QRCode from 'qrcode'
@@ -96,8 +96,10 @@ function runCommand(dir: string, proxy: string | undefined, args: string[], watc
       if (prompt?.signal.aborted) return reject(new AtlasError('Login cancelled.'))
       if (login && !prompt) process.stdout.write('\x1b[2J\x1b[H')
       if (code !== 0) {
-        const rpc = stderr.match(/\b(?:FLOOD_WAIT_\d+|CHAT_ADMIN_REQUIRED|CHANNEL_PRIVATE|CHAT_WRITE_FORBIDDEN|SESSION_REVOKED|AUTH_KEY_UNREGISTERED|USERNAME_NOT_OCCUPIED|MESSAGE_NOT_MODIFIED|API_ID_INVALID)\b/)
-        reject(new AtlasError('Telegram command failed. ' + (rpc?.[0] ?? 'Check the connection and login. Check delivery before retrying a write.')))
+        const rpc = stderr.match(/\b(?:FLOOD_WAIT_\d+|CHAT_ADMIN_REQUIRED|CHANNEL_PRIVATE|CHAT_WRITE_FORBIDDEN|SESSION_REVOKED|SESSION_EXPIRED|AUTH_KEY_UNREGISTERED|AUTH_KEY_INVALID|USERNAME_NOT_OCCUPIED|MESSAGE_NOT_MODIFIED|API_ID_INVALID)\b/)
+        const expired = /SESSION_(REVOKED|EXPIRED)|AUTH_KEY_(UNREGISTERED|INVALID)|not logged in|authorization required/i.test(stderr)
+        reject(new AtlasError(expired ? 'Telegram session expired or revoked. Ask the owner to reconnect with connect_telegram.' :
+          'Telegram command failed. ' + (rpc?.[0] ?? 'Check the connection and login. Check delivery before retrying a write.')))
         return
       }
       try { resolve(output.parse(JSON.parse(stdout)).data) }
@@ -144,12 +146,34 @@ export function savedLogin(dir: string) {
   return readFileSync(join(dir, sessionFile)).toString('base64')
 }
 
+const kinds = { user: 'users_:', chat: 'chats_:', channel: 'channel_:' }
+const peerFile = (dir: string) => join(dir, 'gotd.peers.' + suffix)
+function uniquePeer(peers: Record<string, unknown>, id: number) {
+  return Object.values(kinds).filter(k => Object.hasOwn(peers, k + id)).length === 1
+}
+
+// gotd stores signed 64-bit integers. Preserve their original digits and discard phone mappings.
+export function snapshotPeers(dir: string, items: { type: keyof typeof kinds, id: number }[]) {
+  if (!existsSync(peerFile(dir))) return
+  const { peers } = JSON.parse(readFileSync(peerFile(dir), 'utf8'),
+    (_, value, ctx?: { source: string }) => typeof value === 'number' ? ctx?.source : value)
+  const entries = []
+  for (const { type, id } of items) {
+    const key = kinds[type] + id
+    if (!uniquePeer(peers, id)) continue
+    if (typeof peers[key] === 'string' && /^-?\d{1,19}$/.test(peers[key])) entries.push(JSON.stringify(key) + ':' + peers[key])
+  }
+  return '{"peers":{' + entries.join(',') + '}}'
+}
+
+export function restorePeers(dir: string, data: string) {
+  writeFileSync(peerFile(dir), data, { mode: 0o600 })
+}
+
 // gotd resolves id:N through a type cache. Refuse collisions with users or chats.
 export function checkCache(dir: string, id: number, type: 'user' | 'chat' | 'channel' = 'channel') {
-  const file = join(dir, 'gotd.peers.' + suffix)
-  const { peers } = JSON.parse(readFileSync(file, 'utf8'))
-  const kinds = { user: 'users_:', chat: 'chats_:', channel: 'channel_:' }
-  if (!Object.hasOwn(peers, kinds[type] + id) || Object.values(kinds).filter(k => Object.hasOwn(peers, k + id)).length !== 1) {
+  const { peers } = JSON.parse(readFileSync(peerFile(dir), 'utf8'))
+  if (!Object.hasOwn(peers, kinds[type] + id) || !uniquePeer(peers, id)) {
     throw new AtlasError('Cannot confirm a unique chat ID. Access stopped.')
   }
 }

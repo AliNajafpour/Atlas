@@ -12,7 +12,7 @@ import { dataDir, loadEncrypted, loadProfile, profileName, saveEncrypted } from 
 import { BackgroundChannel, checkAccount, hasBackground, loadBackground, setupBackground } from './background.js'
 import { approve } from './review.js'
 import { search, sync } from './archive.js'
-import { requestAccess, readChat, findChats } from './chats.js'
+import { requestAccess, readChat, findChats, describeAccess, grantMinutes } from './chats.js'
 import { agentLogin, chooseConnection, localPrompt } from './login.js'
 import { register } from './register.js'
 
@@ -82,18 +82,30 @@ async function main() {
   if (!prior && action !== 'serve') throw new AtlasError('Connect Telegram first.')
   const config = prior ?? settings.parse({ username: '', mode: 'background', permissions: ['read'] })
   const background = config.mode === 'background'
-  if (background && action === 'access') {
-    if (option !== 'selected' && option !== 'on-demand') throw new AtlasError('Choose selected or on-demand.')
-    await requestAccess({ mode: option }, async label => {
-      if (await localPrompt(label, 'confirm') !== 'yes') throw new AtlasError('Access change declined.')
-    })
-    console.log('Chat access policy saved. Individual restrictions still apply.')
-    return
-  }
-  if (background && option && (action === 'find' || action === 'mine')) {
-    const data = action === 'mine' ? await readChat(option, true, 5) :
-      await findChats(option)
-    console.log(JSON.stringify(data))
+  if (background && ['access', 'activity', 'find', 'mine'].includes(action ?? '')) {
+    const bg = loadBackground()
+    const store = openStore(true, bg.storageKey)
+    try {
+      if (action === 'activity') {
+        console.log(JSON.stringify(store.activity(), null, 2))
+      } else if (action === 'access') {
+        if (!option) return console.log(JSON.stringify(describeAccess(bg.accountId), null, 2))
+        if (option !== 'selected' && option !== 'on-demand') throw new AtlasError('Choose selected or on-demand.')
+        const minutes = args[0] === undefined ? undefined : Number(args[0])
+        if (minutes !== undefined && !grantMinutes.safeParse(minutes).success) throw new AtlasError('Use 1–10080 whole minutes.')
+        const result = await store.track('request_chat_access.' + option, () =>
+          requestAccess({ mode: option, minutes }, async label => {
+            if (await localPrompt(label, 'confirm') !== 'yes') throw new AtlasError('Access change declined.')
+          }))
+        store.delete('chat-index')
+        console.log(JSON.stringify(result))
+      } else {
+        if (!option) throw new AtlasError('Name the chat.')
+        const data = action === 'mine' ? await store.track('read_chat', () => readChat(option, true, 5, '', undefined, { store })) :
+          await store.track('find_chats', () => findChats(option, { store }))
+        console.log(JSON.stringify(data))
+      }
+    } finally { store.close() }
     return
   }
   if (action === 'proxy') {
@@ -126,7 +138,7 @@ async function main() {
     } finally { store.close(); await channel.close() }
     return
   }
-  if (action !== 'serve') throw new AtlasError('Choose setup, background, configure, register, proxy, doctor, archive, approve, access, find, mine or serve.')
+  if (action !== 'serve') throw new AtlasError('Choose setup, background, configure, register, proxy, doctor, archive, approve, access, activity, find, mine or serve.')
   let active: Promise<Context> | undefined
   let timer: NodeJS.Timeout | undefined
   let syncing: Promise<unknown> | undefined
@@ -147,7 +159,15 @@ async function main() {
     }
     return ctx
   }
-  const login = background ? agentLogin(prior) : undefined
+  const login = background ? agentLogin(prior, async () => {
+    const ctx = await active
+    if (!ctx) return
+    await ctx.channel.close()
+    clearTimeout(timer)
+    await syncing
+    ctx.store.delete('chat-index')
+    ctx.channel = new BackgroundChannel(loadBackground(), config.username)
+  }) : undefined
   const server = createServer(config.username, context, background, config.permissions, alias, login)
   async function shutdown() {
     if (closing) return

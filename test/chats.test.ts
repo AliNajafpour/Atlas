@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -9,12 +9,13 @@ import { afterEach, expect, it, vi } from 'vitest'
 import * as background from '../src/background.js'
 import * as gotd from '../src/gotd.js'
 import * as vault from '../src/vault.js'
+import { AtlasError, settings } from '../src/policy.js'
 import { agentLogin, loginInput } from '../src/login.js'
-import { changeChat, level, matches, messages, readChat, type Access } from '../src/chats.js'
+import { changeChat, describeAccess, findChats, level, matches, messages, policy, readChat, requestAccess, type Access } from '../src/chats.js'
 import { createServer } from '../src/server.js'
 import { Store } from '../src/store.js'
 
-afterEach(() => vi.restoreAllMocks())
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
 
 const group = { type: 'channel' as const, id: 55, name: 'Book Club', key: 'channel:55' }
 const me = { id: 7, type: 'user', bot: false }
@@ -111,6 +112,12 @@ it('requires owner approval for a persistent grant, then a separate review for e
       expect((await call('change_chat_message', { ...payload, id: 1 })).isError).toBe(true)
     }
     expect(confirm).toHaveBeenCalledTimes(6)
+    confirm.mockResolvedValueOnce({ action: 'accept', content: { approve: false } })
+    expect((await call('review_chat_access', {})).isError).toBe(true)
+    const report = await call('review_chat_access', { count: 30 })
+    expect(report.isError).toBeFalsy()
+    expect(JSON.stringify(report)).toContain('request_chat_access.review')
+    expect(JSON.stringify(report)).not.toContain('--peer other')
     confirm.mockImplementationOnce(async () => {
       thread.messages[0]!.text = 'changed outside Atlas'
       return { action: 'accept' as const, content: { approve: true } }
@@ -175,4 +182,160 @@ it('discards an in-flight read if access is revoked before Telegram responds', a
     return reply(args)
   })
   await expect(readChat(group.key)).rejects.toThrow(/permission/)
+})
+
+it('expires both kinds of grants, applies individual blocks and never grants without confirmation', async () => {
+  const { access, run } = offline()
+  vi.useFakeTimers()
+  const confirm = vi.fn(async () => {})
+  const timed = { chat: group.key, level: 'read' as const, minutes: 2 }
+  await expect(requestAccess(timed, async () => { throw new AtlasError('declined') })).rejects.toThrow(/declined/)
+  expect(access().rules).toEqual({})
+  await expect(requestAccess({ ...timed, minutes: 0 }, confirm)).rejects.toThrow()
+  await expect(requestAccess({ ...timed, level: 'blocked' }, confirm)).rejects.toThrow()
+  expect(confirm).not.toHaveBeenCalled()
+  await requestAccess(timed, confirm)
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining('2 minutes'))
+  await requestAccess({ mode: 'on-demand', minutes: 3 }, confirm)
+  expect(level(policy(7), group.key)).toBe('read')
+  expect(level(policy(7), 'user:44')).toBe('review')
+  vi.advanceTimersByTime(120_000)
+  expect(level(policy(7), group.key)).toBe('blocked')
+  expect(describeAccess(7).chats[0]).toMatchObject({ chat: group.key, level: 'blocked' })
+  vi.advanceTimersByTime(60_000)
+  expect(policy(7).mode).toBe('selected')
+  expect(level(policy(7), 'user:44')).toBe('blocked')
+  run.mockClear()
+  await requestAccess({ chat: group.key, level: 'blocked' }, confirm)
+  await expect(readChat(group.key)).rejects.toThrow(/access/)
+  expect(run).not.toHaveBeenCalled()
+})
+
+it('protects the activity log, records outcomes without message bodies and expires events', async () => {
+  vi.useFakeTimers()
+  const dir = mkdtempSync(join(tmpdir(), 'atlas-log-'))
+  const path = join(dir, 'log.sqlite')
+  const store = new Store(path, randomBytes(32))
+  try {
+    await store.track('read_chat', async () => ({ dialog: group, messages: ['private-message'] }))
+    await store.track('change_chat_message.send', async () => ({ status: 'approval_required', preview: 'private-preview' }))
+    await expect(store.track('read_chat', async () => { throw new AtlasError('Permission denied') })).rejects.toThrow()
+    expect(store.activity().map((e: any) => e.outcome)).toEqual(['denied', 'awaiting_approval', 'completed'])
+    expect(JSON.stringify(store.activity())).not.toMatch(/private-|Book Club/)
+    expect(readFileSync(path).toString('latin1')).not.toMatch(/channel:55|read_chat|private-/)
+    vi.advanceTimersByTime(30 * 86400_000)
+    expect(store.activity()).toEqual([])
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }) }
+})
+
+it('uses a short encrypted index, preserves int64 hashes, discards previews and revalidates every account', async () => {
+  const { access, run, thread } = offline()
+  vi.useFakeTimers()
+  access().rules[group.key] = 'read'
+  const dir = mkdtempSync(join(tmpdir(), 'atlas-peers-'))
+  const path = join(dir, 'index.sqlite')
+  const store = new Store(path, randomBytes(32))
+  const original = '{"peers":{"channel_:55":-9223372036854775808,"channel_:60":1234,"users_:123":901},"phones":{"private-phone":"users_:123"}}'
+  vi.mocked(gotd.checkCache).mockRestore()
+  vi.mocked(gotd.workspace).mockImplementation(async (_, __, fn) => {
+    gotd.restorePeers(dir, original)
+    return fn(run, dir)
+  })
+  try {
+    const first = await findChats('book', { store })
+    expect(first).toMatchObject({ cached: false, chats: [group], limited: false })
+    const entry = store.get<{ peers: string }>('chat-index')
+    expect(entry!.peers).toBe('{"peers":{"channel_:55":-9223372036854775808}}')
+    expect(JSON.stringify(entry)).not.toMatch(/private|channel:60|Managed/)
+    expect(readFileSync(path).toString('latin1')).not.toMatch(/Book Club|9223372036854775808/)
+    expect((await findChats('book', { store })).cached).toBe(true)
+    const read = () => readChat(group.name, true, 1, '', undefined, { store })
+    expect((await read()).messages[0]!.text).toBe('three')
+    expect(run.mock.calls.filter(([args]) => args[0] === 'chats')).toHaveLength(2)
+    expect(run.mock.calls.filter(([args]) => args[0] === 'whoami')).toHaveLength(3)
+    thread.peer.name = 'Renamed'
+    await expect(read()).rejects.toThrow(/identity changed/)
+    expect(store.get('chat-index')).toBeUndefined()
+    await findChats('book', { store })
+    expect((await findChats('book', { store, refresh: true })).cached).toBe(false)
+    vi.advanceTimersByTime(5 * 60_000)
+    expect((await findChats('book', { store })).cached).toBe(false)
+    access().rules[group.key] = { level: 'read', until: Date.now() + 60_000 }
+    expect((await findChats('book', { store })).cached).toBe(false)
+    vi.advanceTimersByTime(60_000)
+    expect(store.get('chat-index')).toBeUndefined()
+    await expect(read()).rejects.toThrow(/access/)
+    access().rules[group.key] = 'blocked'
+    await expect(read()).rejects.toThrow(/access/)
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }) }
+})
+
+it('distinguishes a revoked session from outages and only reconnects on request using the saved route', async () => {
+  const { config } = offline()
+  const prior = settings.parse({ mode: 'background', username: '', permissions: ['read'] })
+  vi.mocked(background.loadBackground).mockReturnValue({ ...config, channelId: 0 })
+  const reset = vi.fn(async () => {})
+  const login = agentLogin(prior, reset)
+  vi.spyOn(background, 'hasBackground').mockReturnValue(true)
+  const check = vi.spyOn(background, 'checkAccount')
+  const start = vi.spyOn(background, 'setupBackground').mockImplementation(async (_, __, prompt) => {
+    expect(await prompt!.proxy()).toBe(config.proxyLink)
+  })
+  check.mockRejectedValueOnce(new AtlasError('Telegram session expired or revoked.'))
+  expect(await login.call({ action: 'health' })).toMatchObject({ status: 'reconnect_required', verified: false })
+  check.mockRejectedValueOnce(new AtlasError('timeout'))
+  expect(await login.call({ action: 'status' })).toMatchObject({ status: 'unreachable', verified: false })
+  check.mockRejectedValueOnce(new AtlasError('FLOOD_WAIT_55'))
+  expect(await login.call({ action: 'health' })).toMatchObject({ status: 'rate_limited' })
+  expect(start).not.toHaveBeenCalled()
+  await expect(login.call({ action: 'reconnect', channel: 'Another' })).rejects.toThrow(/original/)
+  await login.call({ action: 'reconnect' })
+  await login.call({ action: 'status' })
+  expect(start).toHaveBeenCalledOnce()
+  expect(reset).toHaveBeenCalledOnce()
+  const verified = await login.call({ action: 'health' })
+  expect(verified).toMatchObject({ status: 'configured', verified: true })
+  expect(vault.saveEncrypted).not.toHaveBeenCalled()
+})
+
+it('repairs interrupted first sign-in from a verified binding without reissuing credentials', async () => {
+  const { config } = offline()
+  vi.spyOn(background, 'hasBackground').mockReturnValue(true)
+  vi.mocked(background.loadBackground).mockReturnValue({ ...config, channelId: 0 })
+  const start = vi.spyOn(background, 'setupBackground')
+  const login = agentLogin()
+  const result = await login.call({ action: 'start' })
+  expect(result).toMatchObject({ verified: true, status: 'configured' })
+  expect(vault.saveEncrypted).toHaveBeenCalledWith('settings.dpapi', expect.objectContaining({ username: '', permissions: ['read'] }))
+  expect(start).not.toHaveBeenCalled()
+})
+
+it('pages visible name matches and signals the upstream folder limit', async () => {
+  const { access, run } = offline()
+  access().mode = 'on-demand'
+  const reply = run.getMockImplementation()!
+  run.mockImplementation(async args => {
+    if (args[0] !== 'chats') return reply(args)
+    const chats = Array.from({ length: 1000 }, (_, i) => ({ peer: { ...group, id: 500 + i } }))
+    return { chats }
+  })
+  const first = await findChats('book')
+  expect(first).toMatchObject({ limited: true, nextOffset: 20 })
+  expect(first.chats).toHaveLength(20)
+  const next = await findChats('book', undefined, first.nextOffset!)
+  expect(next.chats[0]!.id).toBe(520)
+})
+
+it('keeps the previous login and permissions after an unsuccessful reconnect', async () => {
+  const { config } = offline()
+  vi.spyOn(background, 'hasBackground').mockReturnValue(true)
+  vi.mocked(background.loadBackground).mockReturnValue({ ...config, channelId: 0 })
+  vi.spyOn(background, 'setupBackground').mockRejectedValue(new AtlasError('Use the original Telegram account.'))
+  const reset = vi.fn()
+  const login = agentLogin(settings.parse({ username: '', mode: 'background', permissions: ['read'] }), reset)
+  await login.call({ action: 'reconnect' })
+  expect(await login.call({ action: 'status' })).toMatchObject({ status: 'failed', message: 'Use the original Telegram account.' })
+  expect(reset).not.toHaveBeenCalled()
+  expect(vault.saveEncrypted).not.toHaveBeenCalled()
+  expect(await login.call({ action: 'health' })).toMatchObject({ verified: true })
 })

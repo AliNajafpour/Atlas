@@ -9,7 +9,7 @@ export function makeClient(config: Pick<Profile, 'apiId' | 'apiHash' | 'proxyLin
     ...(config.proxyLink === null ? {} : { transport: new MtProxyTcpTransport(parseProxy(config.proxyLink)) }),
     disableUpdates: !login, logLevel: 0,
     reconnectionStrategy: state => state.consequentFails >= 3 ? false : 1000,
-    initConnectionOptions: { deviceModel: 'Atlas local MCP', appVersion: '0.3.0' },
+    initConnectionOptions: { deviceModel: 'Atlas local MCP', appVersion: '0.4.0' },
   })
 }
 

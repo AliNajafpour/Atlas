@@ -12,7 +12,7 @@ import { dataDir, loadEncrypted, saveEncrypted } from './vault.js'
 const filename = 'background.dpapi'
 const positive = z.int().positive()
 const profile = z.object({
-  accountId: positive, channelId: z.int().nonnegative(), session: z.base64().min(1),
+  accountId: positive, channelId: z.int().nonnegative(), username: z.string().optional(), session: z.base64().min(1),
   proxyLink: z.string().min(1).nullable(), storageKey: z.string().regex(/^[a-f0-9]{64}$/),
 })
 type BackgroundProfile = z.infer<typeof profile>
@@ -41,9 +41,12 @@ export async function verifyAccount(run: Run, id: number) {
   if (user.parse(await run(['whoami'])).id !== id) throw new AtlasError('Account identity mismatch.')
 }
 
-export async function checkAccount() {
-  const { accountId, session, proxyLink } = loadBackground()
-  await workspace(proxyLink, session, run => verifyAccount(run, accountId))
+export async function checkAccount(config = loadBackground(), username?: string) {
+  const { accountId, session, proxyLink, channelId } = config
+  await workspace(proxyLink, session, async (run, dir) => {
+    await verifyAccount(run, accountId)
+    if (username) await verifyBackground(run, dir, accountId, channelId, username)
+  })
   return connectionName(proxyLink)
 }
 
@@ -77,7 +80,7 @@ export async function setupBackground(username: string, changeProxy?: typeof ask
     const info = username ? await verifyBackground(run, dir, me.id, previous?.channelId, username) : { id: 0 }
     prompt?.signal.throwIfAborted()
     saveEncrypted(filename, profile.parse({
-      accountId: me.id, channelId: info.id, session: savedLogin(dir), proxyLink,
+      accountId: me.id, channelId: info.id, username, session: savedLogin(dir), proxyLink,
       storageKey: previous?.storageKey ?? randomBytes(32).toString('hex'),
     }))
     if (!prompt) console.log('Connected. No posts sent.')

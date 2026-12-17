@@ -21,6 +21,7 @@ try {
   if (!tools.includes('get_channel_info')) {
     const login = await check('connect_telegram')
     assert.equal(login.status, 'configured')
+    assert.equal(login.verified, true)
     console.log({ profile, access: login.access, rules: login.rules })
   } else await checkChannel(tools)
 } finally { await client.close() }

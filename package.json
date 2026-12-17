@@ -1,6 +1,6 @@
 {
   "name": "atlas-telegram-mcp",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -17,6 +17,8 @@
     "serve": "node dist/cli.js serve",
     "test": "vitest run --dir test",
     "configure": "node dist/cli.js configure",
+    "activity": "node dist/cli.js activity",
+    "access": "node dist/cli.js access",
     "approve": "node dist/cli.js approve",
     "archive": "node dist/cli.js archive",
     "register": "node dist/cli.js register",

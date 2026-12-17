@@ -46,6 +46,35 @@ export class Store {
     return this.db.prepare('DELETE FROM records WHERE id=?').run(id).changes
   }
 
+  async track<T>(action: string, run: () => Promise<T>) {
+    let result: unknown
+    let outcome = 'failed'
+    try {
+      const value = await run()
+      result = value
+      outcome = 'completed'
+      return value
+    } catch (err) {
+      if (err instanceof AtlasError && /declin|denied|permission|access|blocked/i.test(err.message)) outcome = 'denied'
+      throw err
+    } finally {
+      try {
+        const data = result as { dialog?: { key?: string }, chat?: string, expiresAt?: string, status?: string } | undefined
+        const key = data?.dialog?.key ?? data?.chat
+        const chat = typeof key === 'string' && /^(user|chat|channel):[1-9]\d+$/.test(key) ? key : undefined
+        if (data?.status === 'approval_required') outcome = 'awaiting_approval'
+        const expiresAt = action.startsWith('request_chat_access') ? data?.expiresAt : undefined
+        this.set('activity:' + randomBytes(16).toString('hex'), { at: new Date().toISOString(), action, outcome, chat, expiresAt })
+      } catch { console.error('Atlas could not record the activity.') }
+    }
+  }
+
+  activity(limit = 20) {
+    const rows = this.db.prepare("SELECT id FROM records WHERE id LIKE 'activity:%' AND expires > ? ORDER BY rowid DESC LIMIT ?")
+      .all(Date.now(), Math.min(100, Math.max(1, limit)))
+    return rows.map(row => this.get(String(row.id))).filter(Boolean)
+  }
+
   draftIds() {
     return this.db.prepare("SELECT id FROM records WHERE id LIKE 'draft:%'").all().map(row => String(row.id).slice(6))
   }

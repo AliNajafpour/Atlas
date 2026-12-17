@@ -9,10 +9,10 @@ import { AtlasError, safeError, scheduleTime, type Permission } from './policy.j
 import { report } from './reports.js'
 import type { Store } from './store.js'
 import type { Channel, Post } from './telegram.js'
-import { validateBackground, type BackgroundChannel } from './background.js'
+import { loadBackground, validateBackground, type BackgroundChannel } from './background.js'
 
 import { archived, merge, search, sync, writing, type Snapshot } from './archive.js'
-import { accessSchema, changeChat, chatAttachment, chatLevel, findChats, readChat, requestAccess } from './chats.js'
+import { accessSchema, changeChat, chatAttachment, chatLevel, describeAccess, findChats, grantMinutes, readChat, requestAccess } from './chats.js'
 import { type agentLogin, localPrompt, loginInput } from './login.js'
 import { confirmForm, duplicateKeys, reviewedWrite } from './review.js'
 
@@ -57,7 +57,7 @@ export function createServer(username: string, context: (watch?: boolean) => Pro
   access: readonly Permission[] = ['read'], profile = 'personal', login?: ReturnType<typeof agentLogin>) {
   const allowed = (key: Permission) => access.includes(key)
   const limits = background ? ' gotd has no forward labels, view counts or discussion threads. Single pictures arrive as documents. Albums require immediate plain captions. Scheduled files and HTML may be delayed by upload or connection time.' : ''
-  const server = new Server({ name: 'atlas', version: '0.3.0' }, {
+  const server = new Server({ name: 'atlas', version: '0.4.0' }, {
     capabilities: { tools: {} },
     instructions: (username ? 'Managed channel tools are pinned to @' + username + '. ' : '') +
       (background ? 'Use chat tools only for chats the user explicitly names. Request permission changes and sign-in only on explicit user request. Never request passwords, login tokens or proxy secrets in chat. ' : '') +
@@ -81,7 +81,11 @@ export function createServer(username: string, context: (watch?: boolean) => Pro
     handlers.set(name, async args => {
       const input = schema.safeParse(args)
       if (!input.success) throw new AtlasError('Invalid arguments. Check required fields, ranges and unexpected properties.')
-      return run(input.data)
+      if (name === 'connect_telegram') return run(input.data)
+      const { store } = await context(false)
+      const detail = name === 'request_chat_access' ? input.data.level ?? input.data.mode : input.data.action
+      const action = typeof detail === 'string' ? name + '.' + detail : name
+      return store.track(action, () => run(input.data))
     })
   }
 
@@ -109,26 +113,40 @@ export function createServer(username: string, context: (watch?: boolean) => Pro
   const query = z.string().trim().min(1).max(256)
   if (background) {
     const chat = query.describe('Exact chat name, @username or type:id key. Only use the chat the owner named.')
-    if (login) localTool('connect_telegram', 'Check saved login, start a requested first login, or cancel it. Show the returned local QR Markdown inline. Poll status. Never ask for secrets in chat.', loginInput, false, login.call)
-    localTool('request_chat_access', 'Only on explicit owner request. Ask to set a global mode or a specific chat level. Every change requires owner approval.', z.strictObject({
-      mode: accessSchema.shape.mode.optional(), chat: chat.optional(), level: chatLevel.optional(),
-    }), false, async input => requestAccess(input, async summary => {
+    if (login) localTool('connect_telegram', 'Use health or status to verify the live account. Only on explicit owner request use start or reconnect. Show local QR Markdown inline, poll status and never ask for secrets in chat.', loginInput, false, login.call)
+    async function ownerConfirm(summary: string, title: string) {
       const message = 'Atlas profile ' + profile + '\n' + summary
-      if (!await confirmForm(server, message, 'Save access policy') && await localPrompt(message, 'confirm') !== 'yes') throw new AtlasError('Access change declined.')
-    }))
-    localTool('find_chats', 'Look up a user-specified name in allowed dialogs. No messages. Use the exact key if ambiguous.', z.strictObject({ query }), true, ({ query }) => findChats(query))
-    localTool('read_chat', 'Read one requested chat newest first. Set mine for the owner’s own messages. Optional text search within a bounded page. Continue with nextBefore.', z.strictObject({
-      chat, mine: z.boolean().default(false), query: query.optional(), ...pagination,
-    }), true, ({ chat, mine, count, query, before }) => readChat(chat, mine, count, query, before))
+      if (!await confirmForm(server, message, title) && await localPrompt(message, 'confirm') !== 'yes') throw new AtlasError('Owner declined.')
+    }
+    localTool('request_chat_access', 'Request owner approval for a mode or one chat. Set minutes for a temporary grant. Expired individual grants block that chat. Timed on-demand returns to selected.', z.strictObject({
+      mode: accessSchema.shape.mode.optional(), chat: chat.optional(), level: chatLevel.optional(), minutes: grantMinutes.optional(),
+    }), false, async input => {
+      const result = await requestAccess(input, summary => ownerConfirm(summary, 'Save access policy'))
+      const { store } = await context(false)
+      store.delete('chat-index')
+      return result
+    })
+    localTool('review_chat_access', 'Only if the owner asks. Show active rules, expiry times and recent local activity metadata after approval.', z.strictObject({ count }), true,
+      async ({ count }) => {
+        await ownerConfirm('Show this agent the chat keys, permission levels, expiry times and last ' + count + ' activity records?', 'Share access report once')
+        return { ...describeAccess(loadBackground().accountId), activity: (await context(false)).store.activity(count) }
+      })
+    localTool('find_chats', 'Find a requested name among allowed dialogs. Use nextOffset to page and refresh to rebuild the encrypted index. limited indicates a folder may have more dialogs.', z.strictObject({
+      query, offset: z.int().min(0).max(2000).default(0), refresh,
+    }), true, async ({ query, offset, refresh }) => findChats(query, { store: (await context(false)).store, refresh }, offset))
+    localTool('read_chat', 'Read one requested chat newest first. Set mine to filter by the owner. Continue a bounded page with nextBefore. Set refresh to rebuild the chat index.', z.strictObject({
+      chat, mine: z.boolean().default(false), query: query.optional(), refresh, ...pagination,
+    }), true, async ({ chat, mine, count, query, before, refresh }) =>
+      readChat(chat, mine, count, query, before, { store: (await context(false)).store, refresh }))
     localTool('download_chat_media', 'Save one permitted attachment from the specified chat under a generated local name.', z.strictObject({ chat, id: messageId }), false,
       async ({ chat, id }) => {
-        const bytes = await chatAttachment(chat, id)
-        return saveMedia((await context(false)).mediaRoot, 'chat', id, bytes)
+        const file = await chatAttachment(chat, id)
+        return { chat: file.chat, ...saveMedia((await context(false)).mediaRoot, 'chat', id, file.bytes) }
       })
     localTool('change_chat_message', 'Only on explicit request. Send text, edit your outgoing message or delete it for everyone. Each change requires owner approval.', z.strictObject({
       chat, action: z.enum(['send', 'edit', 'delete']), id: messageId.optional(), text: z.string().min(1).max(4096).optional(), requestId,
     }), false, async ({ chat, action, id, text, requestId }) => changeChat(chat, action, id, text, async (target, data, execute, original) =>
-      reviewedWrite(server, (await context(false)).store, profile, target, action, requestId, data, execute, [], original)))
+      ({ ...await reviewedWrite(server, (await context(false)).store, profile, target, action, requestId, data, execute, [], original) as object, chat: target.key })))
   }
   tool('get_posts', 'Read posts newest first. Pass the last ID as before for older posts.', z.strictObject(pagination), true,
     async ({ before, count }, { channel }) => visible(await channel.posts(before, undefined, count)))
