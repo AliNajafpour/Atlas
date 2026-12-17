@@ -10,13 +10,15 @@ const peer = z.object({ type: z.enum(['user', 'chat', 'channel']), id: z.int().p
 type Peer = z.infer<typeof peer>
 export type Dialog = Peer & { key: string }
 const accessFile = 'dialogs.dpapi'
-export const chatLevel = z.enum(['blocked', 'read', 'media', 'review'])
+export const chatLevel = z.enum(['blocked', 'read', 'media', 'write'])
+// Profiles from 0.4 and earlier stored write access under the name "review".
+const savedLevel = chatLevel.or(z.literal('review').transform(() => 'write' as const))
 export const grantMinutes = z.int().min(1).max(10_080)
 const chatKey = z.string().regex(/^(user|chat|channel):[1-9]\d{0,15}$/)
 export const accessSchema = z.strictObject({
   mode: z.enum(['selected', 'on-demand']),
   modeUntil: z.int().positive().optional(),
-  rules: z.record(chatKey, z.union([chatLevel, z.strictObject({ level: chatLevel, until: z.int().positive() })])),
+  rules: z.record(chatKey, z.union([savedLevel, z.strictObject({ level: savedLevel, until: z.int().positive() })])),
 })
 export type Access = z.infer<typeof accessSchema>
 export function policy(account: number): Access {
@@ -37,7 +39,7 @@ export function saveAccess(account: number, access: Access) {
 export function level(access: Access, key: string) {
   const rule = access.rules[key]
   if (typeof rule === 'object') return Date.now() < rule.until ? rule.level : 'blocked'
-  return rule ?? (access.mode === 'on-demand' && (!access.modeUntil || Date.now() < access.modeUntil) ? 'review' : 'blocked')
+  return rule ?? (access.mode === 'on-demand' && (!access.modeUntil || Date.now() < access.modeUntil) ? 'write' : 'blocked')
 }
 
 export function describeAccess(account: number) {
@@ -108,7 +110,7 @@ async function dialogs<T>(owner: boolean,
   const { accountId, session, proxyLink, channelId } = loadBackground()
   const access = policy(accountId)
   if (!owner && access.mode === 'selected' && !Object.keys(access.rules).some(k => level(access, k) !== 'blocked')) {
-    throw new AtlasError('Ask the owner for chat access with request_chat_access first.')
+    throw new AtlasError('No chat access. Ask the user in chat which access to grant. Never expand access automatically.')
   }
   return workspace(proxyLink, session, async (run, dir) => {
     await verifyAccount(run, accountId)
@@ -143,7 +145,7 @@ async function dialogs<T>(owner: boolean,
 
 function resolveChat(items: Dialog[], name: string) {
   const found = matches(items, name, true)
-  if (found.length !== 1) throw new AtlasError(found.length ? 'Ambiguous name. Specify a unique @username or exact chat key.' : 'No exact match in the available chats.')
+  if (found.length !== 1) throw new AtlasError(found.length ? 'Ambiguous name. Ask the user in chat for a unique @username or exact chat key.' : 'No exact match in the available chats. Ask the user in chat to clarify the destination or access.')
   return found[0]!
 }
 
@@ -154,51 +156,42 @@ export function findChats(name: string, lookup?: Lookup, offset = 0) {
   }, lookup)
 }
 
-export async function requestAccess(input: { mode?: Access['mode'], chat?: string, level?: z.infer<typeof chatLevel>, minutes?: number },
-  confirm: (summary: string) => Promise<void>) {
+export async function requestAccess(input: { mode?: Access['mode'], chat?: string, level?: z.infer<typeof chatLevel>, minutes?: number }) {
   const { mode, chat, level: grant } = input
   const minutes = grantMinutes.optional().parse(input.minutes)
   if (minutes && (mode === 'selected' || grant === 'blocked')) throw new AtlasError('Only grants can be temporary.')
   const expiry = () => minutes ? Date.now() + minutes * 60_000 : undefined
-  const duration = minutes ? ' For ' + minutes + ' minutes, then ' + (mode ? 'return to selected chats.' : 'block this chat even in on-demand mode.') : ' Until you change it.'
   if (mode && !chat && !grant) {
     const { accountId } = loadBackground()
-    await confirm((mode === 'on-demand'
-      ? 'Allow reads and downloads from ALL chats on request? Individual restrictions remain. Each write still needs approval.'
-      : 'Restrict access to individually allowed chats? Other chats will be blocked.') + duration)
     const modeUntil = expiry()
     saveAccess(accountId, { ...policy(accountId), mode, modeUntil })
     return { mode, expiresAt: modeUntil ? new Date(modeUntil).toISOString() : undefined }
   }
   if (!chat || !grant || mode) throw new AtlasError('Specify mode alone, or chat and level together.')
-  const save = async (account: number, key: string, label: string) => {
-    const explanations = { blocked: 'Block access', read: 'Read messages', media: 'Read and download', review: 'Read, download and request individually approved writes' }
-    await confirm(explanations[grant] + ' for this chat?' + duration + '\n' + label)
+  const save = (account: number, key: string) => {
     const access = policy(account)
     const until = expiry()
     access.rules[key] = until ? { level: grant, until } : grant
     saveAccess(account, access)
     return { chat: key, level: grant, expiresAt: until ? new Date(until).toISOString() : undefined }
   }
-  if (grant === 'blocked' && chatKey.safeParse(chat).success) return save(loadBackground().accountId, chat, chat)
+  if (grant === 'blocked' && chatKey.safeParse(chat).success) return save(loadBackground().accountId, chat)
   return dialogs(true, async (items, _, __, account) => {
-    const p = resolveChat(items, chat)
-    const label = JSON.stringify(p).replace(/[\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu, '')
-    return save(account, p.key, label)
+    return save(account, resolveChat(items, chat).key)
   })
 }
 
-async function withDialog<T>(name: string, operation: 'read' | 'media' | 'review',
+async function withDialog<T>(name: string, operation: 'read' | 'media' | 'write',
   fn: (dialog: Dialog, run: Run, dir: string, accountId: number) => Promise<T>, lookup?: Lookup) {
   return dialogs(false, async (items, run, dir, accountId, meta) => {
     const target = resolveChat(items, name)
     const check = () => {
       const current = level(policy(accountId), target.key)
       if (current === 'blocked' || (operation === 'media' && current === 'read') ||
-          (operation === 'review' && current !== 'review')) throw new AtlasError('Chat permission denied.')
+          (operation === 'write' && current !== 'write')) throw new AtlasError('Chat permission denied.')
       checkCache(dir, target.id, target.type)
     }
-    if (operation === 'review') check()
+    if (operation === 'write') check()
     const result = await fn(target, async args => {
       check()
       const data = await run(args)
@@ -213,7 +206,7 @@ async function withDialog<T>(name: string, operation: 'read' | 'media' | 'review
       }
       return data
     }, dir, accountId)
-    if (operation !== 'review') check()
+    if (operation !== 'write') check()
     return result
   }, lookup, name)
 }
@@ -246,10 +239,10 @@ export async function chatAttachment(name: string, id: number) {
 }
 
 export async function changeChat(name: string, action: 'send' | 'edit' | 'delete', id: number | undefined, text: string | undefined,
-  review: (chat: Dialog, data: unknown, execute: () => Promise<unknown>, original?: () => Promise<unknown>) => Promise<unknown>) {
+  deliver: (chat: Dialog, data: unknown, execute: () => Promise<unknown>, original?: () => Promise<unknown>) => Promise<unknown>) {
   if ((action === 'send') !== (id === undefined) || (action === 'delete') !== (text === undefined) ||
       (text !== undefined && (!text.trim() || text.includes('\0')))) throw new AtlasError('Supply text for send/edit and a message ID for edit/delete.')
-  return withDialog(name, 'review', async (chat, run, _, account) => {
+  return withDialog(name, 'write', async (chat, run, _, account) => {
     const address = 'id:' + chat.id
     const original = async () => {
       const batch = messages(await run(['context', address, String(id), '--radius', '2']), chat, account)
@@ -257,7 +250,7 @@ export async function changeChat(name: string, action: 'send' | 'edit' | 'delete
       if (!message) throw new AtlasError('Only an outgoing message in this chat can be changed.')
       return message
     }
-    return review(chat, { id, text, deleteForEveryone: action === 'delete' }, async () => {
+    return deliver(chat, { id, text, deleteForEveryone: action === 'delete' }, async () => {
       if (action === 'delete') {
         return z.object({ count: z.literal(1) }).parse(await run(['delete', '--yes', '--', address, String(id)]))
       }

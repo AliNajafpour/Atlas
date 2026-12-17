@@ -14,10 +14,6 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationFramework
 [Console]::InputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $p = [Console]::In.ReadToEnd() | ConvertFrom-Json
-if ($p.kind -eq 'confirm') {
-  if ([Windows.MessageBox]::Show($p.label, $p.title, 'YesNo', 'Question', 'No') -eq 'Yes') { [Console]::Write('yes') }
-  exit
-}
 $window = [Windows.Window]::new()
 $window.Title = $p.title
 $window.WindowStartupLocation = 'CenterScreen'
@@ -60,7 +56,7 @@ if ($window.ShowDialog()) {
 $box.Clear()
 `
 
-export function localPrompt(label: string, kind: 'password' | 'proxy' | 'confirm', signal?: AbortSignal): Promise<string> {
+function localPrompt(label: string, kind: 'password' | 'proxy', signal?: AbortSignal): Promise<string> {
   if (process.platform !== 'win32') throw new AtlasError('Agent sign-in requires Windows. Use terminal setup on other systems.')
   const shell = join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
   return new Promise((resolve, reject) => {

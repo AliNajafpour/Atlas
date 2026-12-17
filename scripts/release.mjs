@@ -12,7 +12,7 @@ const files = [
   'docs/images/01-proxy.png', 'docs/images/02-qr.png', 'docs/images/03-verification.png', 'docs/images/04-connected.png',
   'scripts/install-tg.mjs', 'scripts/release.mjs', 'scripts/smoke.mjs',
   'test/atlas.test.ts', 'test/background.test.ts', 'test/chats.test.ts',
-  ...['archive', 'background', 'chats', 'cli', 'content', 'gotd', 'login', 'policy', 'register', 'reports', 'review', 'server', 'setup', 'store', 'telegram', 'vault'].map(name => 'src/' + name + '.ts'),
+  ...['archive', 'background', 'chats', 'cli', 'content', 'gotd', 'login', 'policy', 'register', 'reports', 'delivery', 'server', 'setup', 'store', 'telegram', 'vault'].map(name => 'src/' + name + '.ts'),
 ]
 const out = join(root, 'release')
 mkdirSync(out, { recursive: true })

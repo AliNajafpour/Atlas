@@ -73,14 +73,14 @@ it('scopes each read to an allowed peer and filters only the owner’s messages'
   expect(() => messages({ ...history, peer: me }, group, 7)).toThrow(/origin/)
 })
 
-it('requires owner approval for a persistent grant, then a separate review for each write', async () => {
-  const { run, config, access, thread } = offline()
+it('uses explicit access and writes once without asking the client for confirmation', async () => {
+  const { run, config, access } = offline()
   const store = new Store(':memory:', randomBytes(32))
   const channel = new background.BackgroundChannel(config, '')
   const server = createServer('', async () => ({ store, channel, mediaRoot: '' }), true, ['read'], 'work', agentLogin())
   const client = new Client({ name: 'owner', version: '1' }, { capabilities: { elicitation: { form: {} } } })
-  const confirm = vi.fn(async () => ({ action: 'accept' as const, content: { approve: true } }))
-  client.setRequestHandler(ElicitRequestSchema, confirm)
+  const prompt = vi.fn(async () => ({ action: 'decline' as const }))
+  client.setRequestHandler(ElicitRequestSchema, prompt)
   const [a,b] = InMemoryTransport.createLinkedPair()
   await server.connect(a)
   await client.connect(b)
@@ -88,21 +88,24 @@ it('requires owner approval for a persistent grant, then a separate review for e
   try {
     expect((await client.listTools()).tools.map(t => t.name)).not.toContain('get_posts')
     expect((await call('connect_telegram', { password: 'fake' })).isError).toBe(true)
-    confirm.mockResolvedValueOnce({ action: 'accept', content: { approve: false } })
     const args = { chat: group.key, level: 'read' }
-    expect((await call('request_chat_access', args)).isError).toBe(true)
-    expect(level(access(), group.key)).toBe('blocked')
     expect((await call('request_chat_access', args)).isError).toBeFalsy()
     expect(level(access(), group.key)).toBe('read')
     expect((await call('download_chat_media', { chat: group.key, id: 3 })).isError).toBe(true)
     const send = { chat: group.key, action: 'send', text: '--peer other', requestId: 'example_1' }
     expect((await call('change_chat_message', send)).isError).toBe(true)
-    expect((await call('request_chat_access', { ...args, level: 'review' })).isError).toBeFalsy()
+    expect((await call('request_chat_access', { mode: 'on-demand' })).isError).toBeFalsy()
+    expect((await call('change_chat_message', send)).isError).toBe(true)
+    expect((await call('request_chat_access', { ...args, level: 'write' })).isError).toBeFalsy()
+    const ambiguous = await call('change_chat_message', { ...send, chat: group.name })
+    expect(ambiguous.isError).toBe(true)
+    expect(JSON.stringify(ambiguous)).toContain('Ambiguous')
+    expect(run.mock.calls.some(([a]) => a[0] === 'send')).toBe(false)
     const otherSender = await call('change_chat_message', { chat: group.key, action: 'delete', id: 2, requestId: 'wrong_sender' })
     expect(otherSender.isError).toBe(true)
     for (let i = 0; i < 2; i++) expect((await call('change_chat_message', send)).isError).toBeFalsy()
     expect(run.mock.calls.filter(([a]) => a[0] === 'send')).toEqual([[['send', '--peer', 'id:55', '--', '--peer other']]])
-    expect(confirm).toHaveBeenCalledTimes(4)
+    expect((await call('change_chat_message', { ...send, text: 'changed' })).isError).toBe(true)
     for (const action of ['edit', 'delete']) {
       const payload = { chat: group.key, action, id: 3, requestId: 'repeat_' + action, ...(action === 'edit' ? { text: 'revised' } : {}) }
       const first = await call('change_chat_message', payload)
@@ -111,20 +114,11 @@ it('requires owner approval for a persistent grant, then a separate review for e
       expect(run.mock.calls.filter(([args]) => args[0] === action)).toHaveLength(1)
       expect((await call('change_chat_message', { ...payload, id: 1 })).isError).toBe(true)
     }
-    expect(confirm).toHaveBeenCalledTimes(6)
-    confirm.mockResolvedValueOnce({ action: 'accept', content: { approve: false } })
-    expect((await call('review_chat_access', {})).isError).toBe(true)
     const report = await call('review_chat_access', { count: 30 })
     expect(report.isError).toBeFalsy()
-    expect(JSON.stringify(report)).toContain('request_chat_access.review')
+    expect(JSON.stringify(report)).toContain('request_chat_access.write')
     expect(JSON.stringify(report)).not.toContain('--peer other')
-    confirm.mockImplementationOnce(async () => {
-      thread.messages[0]!.text = 'changed outside Atlas'
-      return { action: 'accept' as const, content: { approve: true } }
-    })
-    const changed = await call('change_chat_message', { chat: group.key, action: 'delete', id: 1, requestId: 'changed_1' })
-    expect(changed.isError).toBe(true)
-    expect(thread.messages.some(m => m.id === 1)).toBe(true)
+    expect(prompt).not.toHaveBeenCalled()
     await expect(changeChat(group.key, 'send', undefined, 'hi', async (_, __, execute) => {
       access().rules[group.key] = 'blocked'
       return execute()
@@ -184,21 +178,19 @@ it('discards an in-flight read if access is revoked before Telegram responds', a
   await expect(readChat(group.key)).rejects.toThrow(/permission/)
 })
 
-it('expires both kinds of grants, applies individual blocks and never grants without confirmation', async () => {
+it('expires both kinds of grants and preserves blocks and legacy write rules', async () => {
   const { access, run } = offline()
   vi.useFakeTimers()
-  const confirm = vi.fn(async () => {})
   const timed = { chat: group.key, level: 'read' as const, minutes: 2 }
-  await expect(requestAccess(timed, async () => { throw new AtlasError('declined') })).rejects.toThrow(/declined/)
+  vi.mocked(vault.loadEncrypted).mockReturnValueOnce({ account: 7, access: { mode: 'selected', rules: { [group.key]: 'review', 'user:44': { level: 'review', until: Date.now() + 1000 } } } })
+  expect(describeAccess(7).chats.map(r => r.level)).toEqual(['write', 'write'])
+  await expect(requestAccess({ ...timed, minutes: 0 })).rejects.toThrow()
+  await expect(requestAccess({ ...timed, level: 'blocked' })).rejects.toThrow()
   expect(access().rules).toEqual({})
-  await expect(requestAccess({ ...timed, minutes: 0 }, confirm)).rejects.toThrow()
-  await expect(requestAccess({ ...timed, level: 'blocked' }, confirm)).rejects.toThrow()
-  expect(confirm).not.toHaveBeenCalled()
-  await requestAccess(timed, confirm)
-  expect(confirm).toHaveBeenCalledWith(expect.stringContaining('2 minutes'))
-  await requestAccess({ mode: 'on-demand', minutes: 3 }, confirm)
+  await requestAccess(timed)
+  await requestAccess({ mode: 'on-demand', minutes: 3 })
   expect(level(policy(7), group.key)).toBe('read')
-  expect(level(policy(7), 'user:44')).toBe('review')
+  expect(level(policy(7), 'user:44')).toBe('write')
   vi.advanceTimersByTime(120_000)
   expect(level(policy(7), group.key)).toBe('blocked')
   expect(describeAccess(7).chats[0]).toMatchObject({ chat: group.key, level: 'blocked' })
@@ -206,7 +198,7 @@ it('expires both kinds of grants, applies individual blocks and never grants wit
   expect(policy(7).mode).toBe('selected')
   expect(level(policy(7), 'user:44')).toBe('blocked')
   run.mockClear()
-  await requestAccess({ chat: group.key, level: 'blocked' }, confirm)
+  await requestAccess({ chat: group.key, level: 'blocked' })
   await expect(readChat(group.key)).rejects.toThrow(/access/)
   expect(run).not.toHaveBeenCalled()
 })
@@ -218,9 +210,9 @@ it('protects the activity log, records outcomes without message bodies and expir
   const store = new Store(path, randomBytes(32))
   try {
     await store.track('read_chat', async () => ({ dialog: group, messages: ['private-message'] }))
-    await store.track('change_chat_message.send', async () => ({ status: 'approval_required', preview: 'private-preview' }))
+    await store.track('change_chat_message.send', async () => ({ chat: group.key, text: 'private-text' }))
     await expect(store.track('read_chat', async () => { throw new AtlasError('Permission denied') })).rejects.toThrow()
-    expect(store.activity().map((e: any) => e.outcome)).toEqual(['denied', 'awaiting_approval', 'completed'])
+    expect(store.activity().map((e: any) => e.outcome)).toEqual(['denied', 'completed', 'completed'])
     expect(JSON.stringify(store.activity())).not.toMatch(/private-|Book Club/)
     expect(readFileSync(path).toString('latin1')).not.toMatch(/channel:55|read_chat|private-/)
     vi.advanceTimersByTime(30 * 86400_000)

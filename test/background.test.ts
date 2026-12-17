@@ -99,7 +99,7 @@ it('exposes restricted MCP tools, blocks retargeting and keeps retries idempoten
   const publish = vi.spyOn(channel, 'publish').mockResolvedValue([{ id: 41, scheduled: false, url: 'https://t.me/ExampleFeed/41' }])
   const server = createServer('ExampleFeed', async () => ({ channel, store, mediaRoot: '' }), true, permissions)
   const client = new Client({ name: 'background-tests', version: '1' }, { capabilities: { elicitation: { form: {} } } })
-  const confirm = vi.fn(async () => ({ action: 'accept' as const, content: { approve: true } }))
+  const confirm = vi.fn(async () => ({ action: 'decline' as const }))
   client.setRequestHandler(ElicitRequestSchema, confirm)
   const [left, right] = InMemoryTransport.createLinkedPair()
   await server.connect(left)
@@ -112,18 +112,15 @@ it('exposes restricted MCP tools, blocks retargeting and keeps retries idempoten
     const call = (extra = {}) => client.callTool({ name: 'publish_post', arguments: { ...args, ...extra } })
     expect((await call({ peer: '@other' })).isError).toBe(true)
     expect(publish).not.toHaveBeenCalled()
-    confirm.mockResolvedValueOnce({ action: 'accept', content: { approve: false } })
-    expect((await call()).isError).toBe(true)
-    expect(publish).not.toHaveBeenCalled()
     expect((await call()).isError).toBeFalsy()
     expect((await call()).isError).toBeFalsy()
     expect((await call({ requestId: 'message_2', text: ' سلام ' })).isError).toBe(true)
-    expect(confirm).toHaveBeenCalledTimes(2)
+    expect(confirm).not.toHaveBeenCalled()
     expect(publish).toHaveBeenCalledTimes(1)
   } finally { await client.close(); store.close() }
 })
 
-it('defaults to read access, hides analytics and requires owner review even without host forms', async () => {
+it('defaults to read access, hides analytics and publishes only with permission on hosts without forms', async () => {
   for (const access of [['read'], ['read', 'publish']] as const) {
     const store = new Store(':memory:', randomBytes(32))
     const channel = new BackgroundChannel({ proxyLink, accountId: 7, channelId: 177, storageKey: '', session: '' }, peer.username)
@@ -138,17 +135,16 @@ it('defaults to read access, hides analytics and requires owner review even with
       expect(names).not.toContain('download_media')
       expect(names).not.toContain('get_performance_report')
       expect(names).not.toContain('manage_schedule')
-      const args = { text: 'test', requestId: 'review-123' }
+      const args = { text: 'test', requestId: 'publish-123' }
       const call = (extra = {}) => client.callTool({ name: 'publish_post', arguments: { ...args, ...extra } })
       if (access.length === 1) expect((await call()).isError).toBe(true)
       else {
-        const one = JSON.stringify(await call())
-        expect(one).toContain('approval_required')
-        expect(JSON.stringify(await call({ text: 'changed' }))).not.toEqual(one)
+        expect((await call()).isError).toBeFalsy()
+        expect((await call({ text: 'changed' })).isError).toBe(true)
         expect((await call({ scheduleAt: new Date(Date.now() + 360000).toISOString() })).isError).toBe(true)
         expect((await call({ approve: true })).isError).toBe(true)
       }
-      expect(send).not.toHaveBeenCalled()
+      expect(send).toHaveBeenCalledTimes(access.length === 1 ? 0 : 1)
     } finally { await client.close(); store.close() }
   }
 })

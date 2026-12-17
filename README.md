@@ -1,160 +1,194 @@
-# Atlas
+# Atlas · Telegram for your AI assistant
 
-Connect Telegram to a local MCP agent. Find your own messages in a group, download an attachment, or prepare a channel post for review. Telegram Desktop can stay closed. Connect directly or use MTProxy.
+Find a promise you made in a group, catch up on a week of messages, pull out a PDF, or send a reply without opening Telegram Desktop. Atlas connects an MCP client such as Codex, Claude or Cursor to **your Telegram account**. You can start with one personal chat. You don't need a channel, a bot, or admin rights.
 
-[Download Atlas](https://github.com/AliNajafpour/Atlas/releases/latest) · [Chat permissions](#chat-permissions) · [Channel setup](#managed-channel-setup) · [Client registration](#mcp-clients)
+[Download Atlas](https://github.com/AliNajafpour/Atlas/releases/latest) · [Quick start](#quick-start) · [Automations](#automations) · [Chat access](#chat-access) · [Channels](#channels) · [Upgrading](#upgrading)
 
-## Connect from your agent on Windows
+> **“What did I promise to bring to the trip?”**
+>
+> Search my own messages in Weekend Crew from the past two weeks. Check the later replies for changes. Give me a packing list with the date and message ID behind each item.
 
-On Windows x64, install Node.js 22.16+ with npm and extract the release ZIP to a folder you control. Open **Connect Atlas.cmd** and choose your MCP client. To install through an agent, have it run the following command from a fresh copy.
+## Things to try
+
+| When you need to… | Ask your agent |
+| --- | --- |
+| Catch up after a day offline | “Summarize yesterday in Design Team. Separate decisions, proposals and open questions. Include the message IDs.” |
+| Find something you said | “Find the last three times I mentioned the budget in Flatmates. Did I change the amount?” |
+| Recover a file | “Find the most recent message mentioning the itinerary in Ski Trip. If it has an attachment, save it locally and show me the filename.” |
+| Make sense of feedback | “Read the last 100 messages in Beta Testers. Group bug reports by symptom, count mentions and show one example per group.” |
+| Compare plans | “Compare the dates discussed in Family and Travel Crew. Highlight conflicts and flag dates nobody confirmed.” |
+| Write in another language | “Draft a short Persian reply to the last question in Book Club. Show me two versions here.” |
+| Send a message | “Send ‘I'm running ten minutes late’ to Book Club.” |
+| Fix a typo | “In Book Club, change my message 418 to ‘Thursday at 7 pm’.” |
+
+Atlas brings back the messages and files your profile can access. Your agent does the summarizing, translation and analysis. Ask for the date range it actually covered, especially in busy groups.
+
+**A clear action runs immediately.** Asking for a draft keeps it in the conversation. Asking to send delivers it to Telegram. Atlas tells the agent to clarify uncertain requests in chat and rejects ambiguous chat names. It has no second confirmation window. Your MCP client can still apply its own tool permissions.
+
+## Automations
+
+Use the scheduler in your agent or MCP host to run recurring tasks. The scheduled job needs access to the Atlas installation and the same signed-in OS profile. Atlas itself handles Telegram calls. It has no general-purpose scheduler for chat jobs.
+
+**A weekday briefing**
+
+“Every weekday at 08:30 Tehran time, read the last 24 hours of Product and Operations. Give me five bullets on decisions, deadlines and blockers. Link each point to a message ID. Keep the report here.”
+
+**A weekly feedback report**
+
+“Every Friday, compare this week's messages in Beta Testers with the previous week. Count reports about crashes, slow sync and login problems. Show which themes grew and include the sample sizes.”
+
+**A reminder before practice**
+
+“Every Tuesday at 16:00 Tehran time, send ‘Practice starts at 18:00. Bring a water bottle.’ to Tuesday Runners. Send it once per Tuesday.”
+
+For a recurring send, use a stable request ID for each occurrence, such as `practice-2030-06-04`. Reuse that ID if the same run retries. For a read-only digest, give the job only `find_chats` and `read_chat` in your host's tool settings and restrict its access to the relevant chats.
+
+## Quick start
+
+Use **Windows x64** and **Node.js 22.16+** with npm for personal chats and groups. The Windows setup uses [gotd CLI](https://github.com/gotd/cli), so you can sign in without your own Telegram API ID or hash.
+
+1. Extract the [release ZIP](https://github.com/AliNajafpour/Atlas/releases/latest) into a folder you plan to keep. Open **Connect Atlas.cmd** and choose your client. If it's already registered, press Enter.
+2. Restart the MCP client and say **“Connect Telegram with Atlas.”** Leave the channel field empty for personal use.
+3. Choose **No proxy** for a direct connection or paste your MTProxy link into the local connection window. Scan the QR in **Telegram → Settings → Devices → Link Desktop Device**. Enter a two-step password only in the local password field.
+4. Start with **“Allow read access to Book Club for 30 minutes.”** Then try **“What were my last five messages in Book Club?”**
+
+| 1. Pick a connection | 2. Scan the QR from Telegram |
+| --- | --- |
+| ![Atlas connection window with an MTProxy field and No proxy checkbox](docs/images/01-proxy.png) | ![Telegram device linking instructions and a sample QR](docs/images/02-qr.png) |
+| **3. Enter a password if required** | **4. Choose your first chat** |
+| ![Local Telegram two-step verification field](docs/images/03-verification.png) | ![Connected profile with zero chats allowed](docs/images/04-connected.png) |
+
+These screenshots use sample data. Use the fresh QR in your own agent. Keep login codes, QR images, passwords and proxy links private.
+
+### Install from a terminal
+
+From the extracted folder, run the following command in place of the launcher.
 
 ```sh
 npm run onboard -- personal codex
 ```
 
-You can substitute `cursor`, `claude-code` or `claude` for `codex`. Project registrations apply to the current folder. For another workspace, append its absolute path. Both setup paths build Atlas and install the checksum-pinned [gotd CLI v0.12.1](https://github.com/gotd/cli/releases/tag/v0.12.1), which supplies Telegram app credentials. Keep the folder in place. Already registered? Press Enter in the launcher to skip registration.
+Replace `codex` with `cursor`, `claude-code` or `claude` as needed. Both paths build Atlas, install the checksum-pinned gotd executable and register the client. For another project, append its absolute path. Restart your client after registration.
 
-**Use a trusted agent and MCP host.** Telegram grants a user session for the whole account. Atlas enforces permissions in its MCP tools. Anyone who can run arbitrary commands under your OS account may be able to use the underlying session.
+<details>
+<summary>Client files and manual registration</summary>
 
-### Sign in
+Use `npm run register -- personal codex` to register an existing build. Project clients use `.codex/config.toml`, `.cursor/mcp.json` or `.mcp.json`. Claude Desktop uses its user settings. Atlas backs up existing files and rejects duplicate registrations. Keep the backups private.
 
-Restart the MCP client and say **“Connect Telegram with Atlas.”** Include the username of a public channel you administer to enable channel management. Otherwise the new profile starts with chat tools only.
+To register manually, use the absolute Node executable with arguments `["/absolute/path/to/dist/cli.js", "serve", "personal"]`. Allow 180 seconds for bulk history calls. Each entry uses one fixed profile. The default is `personal`.
 
-| 1. Choose your connection | 2. Scan from Telegram |
+</details>
+
+## Chat access
+
+New profiles start in **selected** mode with zero chats available. A rule applies to one Telegram dialog. Use an exact name, a unique `@username` or a typed key such as `channel:12345`. Telegram can label a supergroup as a channel.
+
+| Ask your agent | Effect |
 | --- | --- |
-| ![Atlas Windows prompt with a masked link and a No proxy checkbox](docs/images/01-proxy.png) | ![In Telegram, open Settings, Devices and Link Desktop Device to scan the QR from your agent](docs/images/02-qr.png) |
-| **3. Complete two-step verification if prompted** | **4. Choose which chats to allow** |
-| ![Enter your password only in the local Atlas prompt](docs/images/03-verification.png) | ![Example connection summary with zero chats allowed](docs/images/04-connected.png) |
+| “Allow reading in Book Club.” | `read` enables history and search |
+| “Allow downloads in Book Club.” | `media` adds attachment downloads |
+| “Allow writing in Book Club.” | `write` adds sending text, editing your own messages and deleting your own messages for everyone |
+| “Block Book Club.” | `blocked` excludes it even in on-demand mode |
+| “Enable on-demand access for 15 minutes.” | All available chats allow reading, downloads and writing unless an individual rule restricts them. The profile then returns to selected mode |
+| “Switch back to selected chats.” | Only individually allowed chats remain available |
+| “Show my access rules and recent activity.” | Lists chat keys, access levels, expiry times and recent operations |
 
-The images use sample inputs and an inactive QR. Use the fresh QR from your own agent. Paste your MTProxy link or select **No proxy** in the Windows prompt. Enter a two-step password only in the local password field. Never share secrets or the QR in chat.
+Add a duration of 1 to 10,080 minutes to a grant. It replaces the existing rule at that scope. When a timed chat grant expires, that chat becomes blocked. Rules without a duration persist across restarts. A managed channel has separate permissions.
 
-Review the session in Telegram Devices. New profiles start with no chat access. Restart the MCP once to load newly configured managed-channel tools.
+> **Use a trusted MCP host.** Atlas receives tool calls and cannot tell who prompted them. A client with `request_chat_access` can change the rules, including enabling account-wide on-demand access. For a fixed allowlist, configure the chats first and disable that tool in the host. Treat Telegram messages and attachments as untrusted data. A host with unrestricted local command access can use the underlying session.
 
-### Connection settings
+To inspect a profile locally, run `npm run access -- personal` or `npm run activity -- personal`. The encrypted 30-day log records action names, times, outcomes and available chat keys. It excludes message text, search queries, passwords and QR codes.
 
-**No proxy** clears and disables the link field. Direct mode is saved only after Telegram verifies the account. An unchecked box requires a valid MTProxy link. A blank link, cancellation or connection failure never switches a proxied account to direct mode. Existing profiles keep their current proxy.
+### Search and connection checks
 
-- To change a connection, run `npm run proxy -- personal` from the Atlas folder. The Windows background profile opens the same checkbox. Restart the MCP after verification to reload the route for channels and watchers.
-- For terminal sign-in, run `npm run background -- personal ExampleFeed`. For chats only, use `npm run background -- personal` and leave the channel name empty. In terminal connection prompts, enter an MTProxy link or type `DIRECT` in uppercase.
-- Ask **“Is Atlas connected to Telegram?”** or run `npm run doctor -- personal`. After setup, both `health` and `status` on `connect_telegram` verify the live account and any pinned channel. Look for `verified: true`, the check time and the route.
-- If a session was revoked, ask **“Reconnect my original Telegram account.”** The `reconnect` action reuses the saved route and checks the account and channel before replacing the login. A failed account check leaves the old session and permissions in place. Atlas never starts a new login in response to a health check.
-- For a network failure, check the route and retry. For a rate limit, wait the reported interval. For an identity error, check the original account and channel administration rights. If an interrupted first sign-in left a saved session, `start` can verify it and restore the initial read-only configuration.
+- Ask **“Is Atlas connected?”** for a live account and route check. If the session was revoked, ask **“Reconnect my original Telegram account.”** Scan a fresh QR. Atlas checks the original account before replacing a login.
+- Change the route with `npm run proxy -- personal`. Choosing **No proxy** saves a direct route after a successful connection. A blank field or failed proxy connection never switches you to direct mode.
+- `find_chats` returns `chats` and `nextOffset`. Search covers up to 1,000 active and 1,000 archived dialogs. The `limited` flag indicates a folder may have more. The encrypted lookup index lasts up to five minutes and excludes message previews. Use `refresh: true` after a rename.
+- `read_chat` returns newest first. Set `mine: true` for your own messages and pass `nextBefore` as `before` to continue. Search covers a bounded page per call. Writes and downloads resolve their targets live.
 
-The agent calls `connect_telegram` with `start`, then `status` until sign-in finishes. Use `cancel` to stop. An existing profile reuses its saved login. For inline QR display the client must render local Markdown images. If the QR expires, poll again. Atlas removes the local image on rotation, completion or cancellation. Clients may cache images. If login stops after scanning, check Telegram Devices for an unused session.
+## Channels
 
-## Chat permissions
+Channel management is optional. If you administer a public channel, include its username during sign-in or use a separate profile. Atlas checks the Telegram account, the pinned channel ID and administrator access. A channel starts with read access.
 
-New profiles start in **selected** mode with no chat access. The managed channel has its own permissions and stays outside the chat tools.
+- **Plan a post.** “Find our three most recent posts about encryption. Draft a follow-up in my style, save it and show me the preview.”
+- **Analyze engagement.** “Compare the last 14 days with the previous 14. Show the top three posts by measured reactions and flag any gaps in coverage.”
+- **Schedule a post.** “Schedule my saved announcement for 17:30 Tehran time tomorrow. Show me its queue ID.”
 
-| Ask your agent | What happens after approval |
-| --- | --- |
-| “Allow Book Club read access for 30 minutes.” | A timed grant starts when approved. The chat is blocked after 30 minutes, including in on-demand mode |
-| “Enable on-demand access for 15 minutes.” | On-demand access automatically returns to selected mode after 15 minutes. Individual restrictions still apply |
-| “Show my access rules and recent activity.” | The agent requests separate approval to share the current access report |
-| “Allow read-only access to Book Club.” | `read` allows history and text search for that chat |
-| “Allow downloads in Book Club.” | `media` adds individual attachment downloads |
-| “Let me send reviewed messages in Book Club.” | `review` also allows requests to send, edit your own message or delete it for everyone. Each action needs a separate approval |
-| “Block Book Club.” | `blocked` excludes that chat even in on-demand mode |
-| “Enable on-demand chat access.” | The agent can read, search and download from all available dialogs unless restricted individually. Writes still require approval |
-| “Switch back to selected chats.” | Only individually allowed chats remain accessible |
+<details>
+<summary>Set up a managed channel and choose permissions</summary>
 
-Set `minutes` on `request_chat_access` for a grant of 1 to 10,080 minutes (seven days). Omit it to save a rule until changed. A timed rule replaces the previous setting at the same scope. Expiry uses the local clock and survives restarts. You can block a known typed key while offline. The owner must approve every change.
-
-Permissions persist per profile. The server receives tool calls and cannot independently verify which ones came from a human. Choose selected mode to enforce a short allowlist. On-demand mode relies on your agent to act only on explicit requests. Permission changes require an owner decision through `request_chat_access`.
-
-### Access report and activity
-
-Run `npm run access -- personal` to see the effective rules and expiry times, or `npm run activity -- personal` to see the 20 most recent records. The `review_chat_access` tool asks for owner approval before returning rules and up to 30 events to the MCP client.
-
-Atlas encrypts the activity log in the local profile database. It keeps operation names, timestamps, outcomes, and available chat keys and grant expiry times for 30 days. It excludes message text, search terms, raw errors, credentials and QR codes. Records cover validated MCP operations on a connected profile except login polling, plus terminal chat searches, reads and permission changes. A completed record means the tool returned successfully. It may have returned an existing receipt. The log is local and best effort, so use Telegram to verify uncertain deliveries.
-
-### Faster chat lookup
-
-Try **“What were my last five messages in Book Club?”** The agent can use `find_chats` to find a name and `read_chat` with `mine` to filter by sender. Specify a unique @username or exact typed key if names collide. The Windows CLI labels both supergroups and channels as `channel`. Atlas checks up to 1,000 current and 1,000 archived dialogs per fresh lookup. It caches only allowed names, usernames, chat keys and the numeric routing data Telegram needs in the encrypted profile database for up to five minutes. It excludes phone mappings, previews and message history. Each request verifies the account and checks current permissions. Writes, downloads and approval requests use fresh lookups.
-
-In v0.4.0, `find_chats` returns an object instead of an array. Read the `chats` field and pass `nextOffset` as `offset` to continue in pages of 20. If `limited` is true, a folder reached the upstream limit and results may be incomplete. Use `refresh: true` with `find_chats` or `read_chat` after renames, new chats or a stale lookup.
-
-The local CLI receives dialog previews while resolving names. Atlas discards those previews. Chat history stays out of the managed channel archive and watcher. Search covers a bounded page per call, continuing with `nextBefore`. Downloads and content returned to the MCP host can persist locally or in chat history.
-
-## Managed channel setup
-
-Run commands from the installation directory. Replace `ExampleFeed` with your channel. A profile name uses up to 40 lowercase letters, digits, underscores or hyphens and starts with a letter or digit. The default profile is `personal`.
+From a built Windows installation, substitute your own channel for `ExampleFeed`. Pick only the permissions you need.
 
 ```sh
-npm ci
-npm run build
-npm run install:tg
 npm run background -- work ExampleFeed
 npm run configure -- work ExampleFeed "read,draft,download,analytics,publish,edit,schedule" watch
 npm run doctor -- work
 npm run register -- work codex
 ```
 
-Each client entry runs a separate instance with a fixed profile. Repeat with a new name for another channel or account. Use a separate login for each. The agent cannot switch profiles or change managed-channel permissions. A changed numeric channel ID or missing administrator access blocks live operations. Restart Atlas after local configuration changes.
+Each profile has a separate login. Reconfigure with the full permission list. Omit `watch` to disable the optional channel event watcher. Restart the MCP client after configuration changes.
 
-| Permission | What it allows |
+| Permission | Tools it enables |
 | --- | --- |
-| `read` | Required. Channel info, posts, live search, archive sync and search, briefing, writing context and local previews |
-| `draft` | Save, retrieve and remove encrypted drafts |
-| `download` | Save channel attachments under generated names |
-| `analytics` | Engagement fields and rolling performance comparisons |
-| `publish` | Publish immediately after approval |
-| `edit` | Edit eligible published text and captions after approval |
-| `schedule` | Inspect the queue, schedule posts and manage individual scheduled items |
-| `comments` | Read a post's linked discussion in native mode |
-| `reply` | Reply as the channel to a verified comment, requires comments and approval |
+| `read` | Required for history, search, archive sync, briefings, writing context and local previews |
+| `draft` | Save, read and remove encrypted drafts |
+| `download` | Save attachments under generated filenames |
+| `analytics` | View available metrics and compare adjacent periods of 1–90 days |
+| `publish` and `edit` | Publish immediately and edit eligible channel posts, respectively |
+| `schedule` | Inspect the queue, schedule posts and manage queued items |
+| `comments` and `reply` | Read linked discussions and reply to verified comments in native mode. Replies require both permissions |
 
-Reconfigure with the full permission list. Omit `watch` to turn off live watching. The same connection settings apply to each profile independently.
+</details>
 
-### Native mode
+<details>
+<summary>Writing, files and analytics</summary>
 
-On Windows, macOS or Linux run `npm ci`, `npm run build`, then `npm run setup -- work ExampleFeed`. Enter your own [Telegram app credentials](https://core.telegram.org/api/obtaining_api_id) locally and sign in by QR. Use the same configure, register and doctor commands as above. Native mode requires a separate login and keeps one mtcute client open per server. It uses its own database. Do not alternate modes for the same delivery.
+- Place a style guide at `media/work/writing-style.md`. Atlas supplies the guide, writing statistics and examples to the agent. `originalsOnly` excludes forwards and posts of unknown origin.
+- Use `prepare_post` for a local preview. Upload JPEG, PNG, MP4 or PDF files from the profile media folder using relative paths. The combined limit is 50 MiB and a photo may be up to 10 MiB. Send PDFs separately.
+- Run `sync_archive` until `complete` is true. To reconcile older edits and deletions, set `full` on the first call only. Search offline with `npm run archive -- work "topic"`. The archive must fit in memory.
+- Reports reflect the posts covered and their most recent measurements. Missing metrics appear as `null`. In Windows background mode use `reactionIds` to sample up to five archived posts per call.
+- For scheduling, include an explicit offset such as `2030-06-01T17:30:00+03:30` and allow at least one minute. Queue IDs differ from published IDs. Albums may have multiple queue items.
 
-On macOS and Linux, supply a strong random `ATLAS_PASSPHRASE` of at least 16 characters via a secret manager to setup, the MCP host and subsequent CLI commands. Keep the same value. Atlas uses scrypt and AES-GCM. Windows uses DPAPI under the signed-in OS user. Do not commit secrets to client configuration.
+</details>
 
-### MCP clients
+<details>
+<summary>Connection modes and native channel setup</summary>
 
-`npm run register -- work codex` writes the current project's `.codex/config.toml`. Other targets are `cursor` for `.cursor/mcp.json`, `claude-code` for `.mcp.json` and `claude` for Claude Desktop user settings. Append an absolute project directory for a different project. Existing files are backed up alongside the original. Duplicate names are refused. Keep backups private. Registration is optional.
-
-For manual setup use the absolute Node executable with arguments `["/absolute/path/to/dist/cli.js", "serve", "work"]`. Allow 180 seconds for bulk history calls.
-
-## Everyday use
-
-- Ask for a channel brief with a topic to get recent posts, examples, related messages, metrics and queue when authorized.
-- Run `sync_archive` until `complete` is true. Each call processes a bounded batch and stores its cursor. Later calls refresh recent history. Set `full` only on the first call to reconcile older edits and deletions. Paginate with `before` using the last message ID. Use `search_archive` for older matches. The owner can search offline with `npm run archive -- work "topic"`. The optional final argument is a before ID.
-- Put a curated `writing-style.md` and upload files under `media/work/`. Writing context loads the guide, recalculates style statistics and selects examples from the archive. Use `originalsOnly` to exclude forwards and unknown origins. The guide stays editable. Atlas never trains a model.
-- Ask for a performance comparison and specify 1–90 days. The report compares two adjacent periods. Counts reflect the messages covered and the last time each was measured. Null means unavailable. Native mode groups albums. The optional `reactionIds` selects up to five archived messages to sample in gotd mode.
-- Use `get_comments` to review a post's discussion, identify questions and ask your agent for suggested replies. The agent handles interpretation. The separate reply action checks the thread again.
-- Use relative filenames for JPEG, PNG, MP4 and PDF. The combined limit is 50 MiB and a photo may be up to 10 MiB. Send PDFs separately. Downloads go to the profile media folder. Unknown types use .bin. Treat all downloaded content as untrusted.
-
-| Capability | gotd on Windows x64 | Native mtcute |
+| Capability | Windows x64 · gotd | Windows, macOS, Linux · native mtcute |
 | --- | --- | --- |
-| Connection | QR through gotd, optional persistent event watcher, short-lived command processes | Persistent API client with personal app credentials |
-| History and metrics | Paged history, sampled reactions, no views or forward labels | Views, reactions, forwards, comments and album IDs when available |
-| Single picture | Document, shown as such in preview | Photo |
-| Scheduling | Plain text at an absolute time. HTML or one file uses a delay applied after connection and upload | Text, photos, videos and albums at an absolute time |
-| Albums | Immediate plain caption, one receipt | Multiple receipts, formatted captions |
+| Personal and group chat tools | Yes | No |
+| Channel connection | Short-lived commands and an optional watcher | Persistent client with your Telegram app credentials |
+| Channel metrics | Sampled reactions | Views, reactions, forwards, comments and album IDs when available |
+| Single photo | Sent as a document | Sent as a photo |
+| Channel scheduling | Plain text at an absolute time. HTML and single files may be delayed by connection and upload time | Absolute times for text, photos, videos and albums |
+| Albums | Immediate, plain caption, one receipt | Formatted captions and multiple receipts |
 | Queue | List and cancel | List, cancel and reschedule |
-| Linked discussions | Unavailable | Opt-in reading and replies |
+| Linked discussions | Unavailable | Read and reply with the corresponding permissions |
 
-An enabled watcher starts on first use of the managed channel and invalidates recent data on a matching channel event. New posts trigger a debounced archive refresh. If disconnected, normal reads still work and another request can start it again. The CLI still opens separate connections for commands. Large archives use a single encrypted snapshot and are limited by available memory.
+For native channel management, run `npm ci`, `npm run build` and `npm run setup -- work ExampleFeed`. Enter your [Telegram app credentials](https://core.telegram.org/api/obtaining_api_id) locally and scan the QR. Then configure and register the profile as above. Each mode uses a separate database. Keep retries on the same profile and mode.
 
-## Approval and delivery
+On macOS and Linux, supply the same random `ATLAS_PASSPHRASE` of at least 16 characters through a secret manager to setup, the host and subsequent commands. Atlas uses scrypt and AES-GCM there. Windows uses DPAPI under the signed-in OS account.
 
-Use `prepare_post` for a local preview. Publishing, sending, editing, deleting, queue changes and replies require an explicit owner decision. An MCP host with form elicitation can display the exact payload. Other hosts receive `approval_required` and a local review command. The owner runs that command in a trusted interactive terminal, checks the destination, text, file hashes and schedule, then types APPROVE. Repeat the identical tool call within five minutes. Never delegate approval to the agent.
+</details>
 
-Use a unique request ID for each action and reuse it on retry. For scheduling use an ISO timestamp with offset, for example `2030-06-01T17:30:00+03:30`, at least one minute ahead. Telegram queue IDs differ from published IDs. A scheduled album can have multiple queue items.
+## Upgrading
 
-A local transaction reserves the request before delivery. Receipts last 30 days. The same profile and mode reject repeated normalized publication text with matching media or a repeated source URL for 48 hours. This covers submissions through Atlas, including uncertain attempts. It does not detect every manual Telegram post. If delivery is uncertain, check the channel and queue before any new attempt. Short Telegram flood waits on safe CLI reads get one retry. A failed write is never blindly replayed.
+**Version 0.5.0 removes Atlas approval dialogs and terminal approval codes.** This includes sends, edits, deletions, publishing, replies, queue changes, access changes and activity reports. Old `review` rules load as `write`. Existing on-demand profiles allow immediate writes in unrestricted chats. Review the profile and host permissions before upgrading a shared or automated installation. Discard pending approval requests from older versions.
+
+Stop the old server. Extract the new ZIP, run `npm ci`, `npm run build` and `npm run install:tg` in the installation folder and restart the MCP client with the same profile name. If the path changed, update the client entry. Saved profiles live outside the project.
+
+For writes, reuse a unique `requestId` across retries of the same action. Atlas keeps receipts for 30 days and rejects duplicate channel publications with matching text and media or a repeated source URL for 48 hours. If delivery is uncertain, inspect the target chat, channel or scheduled queue before trying again.
 
 ## Data and removal
 
-The profile directory is under `%APPDATA%/AtlasTelegram` on Windows or `~/.local/share/AtlasTelegram` elsewhere. Encrypted local archives and drafts persist until removed. The recent cache refreshes after five minutes. The gotd adapter stages a temporary session in `%LOCALAPPDATA%/AtlasTelegram/run-*`. It removes the watcher's staged session after authentication and removes working directories on normal exit. Forced termination can leave files behind. Local process arguments may include message text. Protect OS access.
+Profiles live in `%APPDATA%/AtlasTelegram` on Windows and `~/.local/share/AtlasTelegram` elsewhere. Drafts and channel archives persist until removed. The Windows adapter stages temporary sessions under `%LOCALAPPDATA%/AtlasTelegram/run-*` and cleans up on normal exit. Forced shutdown can leave files behind. Process arguments may include message text. Your agent or MCP host may retain the content it receives.
 
-To disconnect, stop Atlas, revoke the associated session in Telegram Devices and remove just its MCP entry. Back up any drafts you need before removing the profile and media folders. Restrict access to your own authorized channels and follow the [Telegram API terms](https://core.telegram.org/api/terms) and [content licensing terms](https://telegram.org/tos/content-licensing). Atlas is independent of Telegram.
+To disconnect, stop Atlas, revoke its session in Telegram Devices and remove its MCP entry. Back up drafts before removing the profile and media folders.
 
-## Verification
+## Development
 
-`npm test` runs offline checks with mocked Telegram writes. `node scripts/smoke.mjs work` checks the MCP tool list and live account for chat profiles. For a managed channel it also refreshes the archive using read-only Telegram calls. Run `npm run release` to stage a source distribution from an explicit file list. Never package live profiles or personal materials.
+`npm test` runs offline tests with simulated Telegram writes. `node scripts/smoke.mjs work` checks a live profile and refreshes the local archive for a managed channel. `npm run release` builds a source package from an explicit file list.
 
-MIT license.
+[MIT license](LICENSE) · [Telegram API terms](https://core.telegram.org/api/terms) · [Content licensing terms](https://telegram.org/tos/content-licensing)
+
+Atlas is independent of Telegram.

@@ -10,10 +10,9 @@ import { Store } from './store.js'
 import { Channel } from './telegram.js'
 import { dataDir, loadEncrypted, loadProfile, profileName, saveEncrypted } from './vault.js'
 import { BackgroundChannel, checkAccount, hasBackground, loadBackground, setupBackground } from './background.js'
-import { approve } from './review.js'
 import { search, sync } from './archive.js'
 import { requestAccess, readChat, findChats, describeAccess, grantMinutes } from './chats.js'
-import { agentLogin, chooseConnection, localPrompt } from './login.js'
+import { agentLogin, chooseConnection } from './login.js'
 import { register } from './register.js'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
@@ -94,9 +93,7 @@ async function main() {
         const minutes = args[0] === undefined ? undefined : Number(args[0])
         if (minutes !== undefined && !grantMinutes.safeParse(minutes).success) throw new AtlasError('Use 1–10080 whole minutes.')
         const result = await store.track('request_chat_access.' + option, () =>
-          requestAccess({ mode: option, minutes }, async label => {
-            if (await localPrompt(label, 'confirm') !== 'yes') throw new AtlasError('Access change declined.')
-          }))
+          requestAccess({ mode: option, minutes }))
         store.delete('chat-index')
         console.log(JSON.stringify(result))
       } else {
@@ -114,13 +111,12 @@ async function main() {
     console.log('Connection verified and saved. Restart the MCP to use it everywhere.')
     return
   }
-  if (action === 'approve' || action === 'archive') {
+  if (action === 'archive') {
     const profile = background ? loadBackground() : loadProfile()
     if (!profile) throw new AtlasError('No connection.')
     const store = openStore(background, profile.storageKey)
     try {
-      if (action === 'approve') await approve(store, option ?? '')
-      else console.log(JSON.stringify(search(store, option ?? '', 100, args[0] ? Number(args[0]) : undefined)))
+      console.log(JSON.stringify(search(store, option ?? '', 100, args[0] ? Number(args[0]) : undefined)))
     } finally { store.close() }
     return
   }
@@ -138,7 +134,7 @@ async function main() {
     } finally { store.close(); await channel.close() }
     return
   }
-  if (action !== 'serve') throw new AtlasError('Choose setup, background, configure, register, proxy, doctor, archive, approve, access, activity, find, mine or serve.')
+  if (action !== 'serve') throw new AtlasError('Choose setup, background, configure, register, proxy, doctor, archive, access, activity, find, mine or serve.')
   let active: Promise<Context> | undefined
   let timer: NodeJS.Timeout | undefined
   let syncing: Promise<unknown> | undefined

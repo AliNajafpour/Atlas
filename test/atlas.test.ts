@@ -15,7 +15,7 @@ import { Channel, makeClient, summarize, verify } from '../src/telegram.js'
 import { prepare, content } from '../src/content.js'
 import { protect } from '../src/vault.js'
 import { archived, search, sync, writing } from '../src/archive.js'
-import { duplicateKeys } from '../src/review.js'
+import { duplicateKeys } from '../src/delivery.js'
 import { register } from '../src/register.js'
 import { profileName } from '../src/vault.js'
 import { report } from '../src/reports.js'
@@ -169,7 +169,7 @@ it('runs real MCP handlers with a mocked Telegram connection, including the nati
   const channel = await Channel.connect({ apiId: 1, apiHash: 'a'.repeat(32), proxyLink, session: '', storageKey: '', accountId: 7, channelId }, 'ExampleFeed')
   const server = createServer('ExampleFeed', async () => ({ channel, store, mediaRoot }), false, permissions)
   const client = new Client({ name: 'local-tests', version: '1.0' }, { capabilities: { elicitation: { form: {} } } })
-  const confirm = vi.fn(async () => ({ action: 'accept' as const, content: { approve: true } }))
+  const confirm = vi.fn(async () => ({ action: 'decline' as const }))
   client.setRequestHandler(ElicitRequestSchema, confirm)
   const [left, right] = InMemoryTransport.createLinkedPair()
   await server.connect(left)
@@ -228,6 +228,7 @@ it('runs real MCP handlers with a mocked Telegram connection, including the nati
     expect((await call('get_posts')).isError).toBe(true)
     expect((await call('publish_post', { ...post, requestId: 'after-rename' })).isError).toBe(true)
     expect(send).toHaveBeenCalledTimes(2)
+    expect(confirm).not.toHaveBeenCalled()
   } finally {
     await client.close()
     await channel.close()
