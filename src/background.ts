@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { formattedText, type Content, type Prepared } from './content.js'
 import { checkBinary, checkCache, savedLogin, workspace, type LoginPrompt, type Run } from './gotd.js'
 import { AtlasError, connectionName, scheduleTime } from './policy.js'
+import type { LiveReader } from './live.js'
 import type { Post } from './telegram.js'
 import { askProxy } from './setup.js'
 import { dataDir, loadEncrypted, saveEncrypted } from './vault.js'
@@ -15,7 +16,7 @@ const profile = z.object({
   accountId: positive, channelId: z.int().nonnegative(), username: z.string().optional(), session: z.base64().min(1),
   proxyLink: z.string().min(1).nullable(), storageKey: z.string().regex(/^[a-f0-9]{64}$/),
 })
-type BackgroundProfile = z.infer<typeof profile>
+export type BackgroundProfile = z.infer<typeof profile>
 const user = z.object({ id: positive, bot: z.literal(false) })
 const identity = z.object({
   peer: z.object({ type: z.literal('channel'), username: z.string(), id: positive }),
@@ -137,7 +138,7 @@ export async function downloadFile(run: Run, peer: string, id: number, dir: stri
 }
 
 export class BackgroundChannel {
-  constructor(private config: BackgroundProfile, private username: string) {}
+  constructor(private config: BackgroundProfile, private username: string, readonly live?: LiveReader) {}
 
   private async verified<T>(action: (run: Run, peer: string, dir: string, info: Awaited<ReturnType<typeof verifyBackground>>) => Promise<T>) {
     const { accountId, channelId, session, proxyLink } = this.config
@@ -149,7 +150,13 @@ export class BackgroundChannel {
   }
 
   info() { return this.verified(async (_run, _peer, _dir, info) => ({ ...info, via: connectionName(this.config.proxyLink), watch: this.watchState })) }
-  authorize() { return this.info() }
+  private async target() {
+    const target = await this.live!.resolve(this.username, true)
+    if (!target) throw new AtlasError('Managed channel unavailable.')
+    return target
+  }
+
+  authorize() { return this.live ? this.target() : this.info() }
   private watchState: 'off' | 'starting' | 'connected' | 'stopped' = 'off'
   private watcher?: AbortController
   private watching?: Promise<void>
@@ -168,7 +175,7 @@ export class BackgroundChannel {
   }
   async close() {
     this.watcher?.abort()
-    await this.watching
+    await Promise.all([this.watching, this.live?.close()])
   }
 
   private async read(run: Run, peer: string, before?: number, limit = 100, query?: string) {
@@ -178,26 +185,34 @@ export class BackgroundChannel {
     return readMessages(await run(args), this.config.channelId, false).filter(m => !before || m.id < before).slice(0, limit)
   }
 
-  posts(before?: number, query?: string, limit = 100) {
+  async posts(before?: number, query?: string, limit = 100, ids?: number[]) {
+    if (this.live) return this.live.page(await this.target(), limit, before, query, ids)
+    if (ids) throw new AtlasError('Batch metrics require the MCP server.')
     return this.verified((run, peer) => this.read(run, peer, before, limit, query))
   }
 
-  scan(before?: number, stopAt?: number) {
-    return this.verified(async (run, peer, dir) => {
-      const posts: Post[] = []
-      for (let page = 0; page < 8; page++) {
-        checkCache(dir, this.config.channelId)
-        const batch = await this.read(run, peer, before, before ? 49 : 100)
-        posts.push(...batch)
-        if (!batch.length || (!before && batch.length < 100)) return { posts, next: null }
-        before = batch.at(-1)!.id
-        if (stopAt && before <= stopAt) return { posts, next: null }
-      }
-      return { posts, next: before! }
-    })
+  async scan(before?: number, stopAt?: number) {
+    const target = this.live ? await this.target() : undefined
+    const posts: Post[] = []
+    for (let page = 0; page < 8; page++) {
+      const batch = target ? await this.live!.page(target, 100, before) : await this.posts(before, undefined, before ? 49 : 100)
+      posts.push(...batch)
+      if (!batch.length || ((target || !before) && batch.length < 100)) return { posts, next: null }
+      before = batch.at(-1)!.id
+      if (stopAt && before <= stopAt) return { posts, next: null }
+    }
+    return { posts, next: before! }
   }
 
-  brief(query?: string) {
+  async brief(query?: string) {
+    if (this.live) {
+      const target = await this.target()
+      const [posts, scheduled, matches] = await Promise.all([
+        this.live.page(target, 100), this.live.scheduled(target),
+        query ? this.live.page(target, 5, undefined, query) : [],
+      ])
+      return { posts, scheduled, matches }
+    }
     return this.verified(async (run, peer, dir) => {
       const posts = await this.read(run, peer)
       checkCache(dir, this.config.channelId)
@@ -208,26 +223,14 @@ export class BackgroundChannel {
     })
   }
 
-  reactions(ids: number[]) {
-    const schema = z.object({ reactions: z.array(z.object({ count: z.int().nonnegative() })).nullable() })
-    return this.verified(async (run, peer, dir) => {
-      const totals: Record<number, number> = {}
-      for (const id of ids) {
-        checkCache(dir, this.config.channelId)
-        const res = schema.parse(await run(['reactions', peer, String(id)]))
-        totals[id] = (res.reactions ?? []).reduce((sum, r) => sum + r.count, 0)
-      }
-      return totals
-    })
-  }
-
   download(id: number) {
     return this.verified(async (run, peer, dir) => {
       return downloadFile(run, peer, id, dir)
     })
   }
 
-  queue() {
+  async queue() {
+    if (this.live) return this.live.scheduled(await this.target())
     return this.verified(async (run, peer) => readMessages(await run(['schedule', 'list', peer]), this.config.channelId, true))
   }
 

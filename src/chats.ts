@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto'
+import type { LiveReader } from './live.js'
+import { groupPosts, summarizePosts } from './reports.js'
 import type { Store } from './store.js'
 import { z } from 'zod'
 import { AtlasError } from './policy.js'
@@ -100,7 +102,7 @@ export function messages(data: unknown, dialog: Peer, account: number) {
   })).sort((a,b) => b.id - a.id)
 }
 
-type Lookup = { store: Store, refresh?: boolean }
+type Lookup = { store: Store, refresh?: boolean, live?: LiveReader }
 type Index = { scope: string, items: Dialog[], peers: string, limited: boolean, indexedAt: string }
 const indexKey = 'chat-index'
 
@@ -149,7 +151,25 @@ function resolveChat(items: Dialog[], name: string) {
   return found[0]!
 }
 
-export function findChats(name: string, lookup?: Lookup, offset = 0) {
+async function publicChannel(name: string, lookup?: Lookup) {
+  if (!lookup?.live || !/^@[a-z][a-z0-9_]{0,31}$/i.test(name)) return
+  const access = policy(loadBackground().accountId)
+  if (access.mode === 'selected' && !Object.keys(access.rules).some(k => level(access, k) !== 'blocked')) {
+    throw new AtlasError('No chat access. Ask the user in chat which access to grant.')
+  }
+  const target = await lookup.live.resolve(name.slice(1), false, lookup.refresh)
+  if (target) {
+    const prior = lookup.store.get<Index>(indexKey)
+    if (prior && matches(prior.items, name, true).some(p => p.key !== target.dialog.key)) {
+      throw new AtlasError('Channel username changed ownership. Check the destination.')
+    }
+  }
+  return target
+}
+
+export async function findChats(name: string, lookup?: Lookup, offset = 0) {
+  const target = await publicChannel(name, lookup)
+  if (target) return { chats: offset ? [] : [target.dialog], nextOffset: null, cached: false, limited: false, indexedAt: new Date().toISOString() }
   return dialogs(false, async (items, _, __, ___, meta) => {
     const found = matches(items, name, false)
     return { chats: found.slice(offset, offset + 20), nextOffset: found.length > offset + 20 ? offset + 20 : null, ...meta }
@@ -212,7 +232,35 @@ async function withDialog<T>(name: string, operation: 'read' | 'media' | 'write'
 }
 
 export async function readChat(name: string, mine = false, count = 5, query = '', before?: number, lookup?: Lookup) {
+  const live = lookup?.live
+  const direct = await publicChannel(name, lookup)
+  async function channelPage(target: NonNullable<typeof direct>) {
+    const rows = []
+    let cursor = before
+    let nextBefore: number | null = null
+    for (let i = 0; i < 10; i++) {
+      const limit = query || mine ? 100 : count
+      const page = await live!.page(target, limit, cursor)
+      for (const m of page) {
+        if ((!mine || m.mine) && (!query || m.text.toLowerCase().includes(query.toLowerCase()))) rows.push(m)
+        if (rows.length === count) break
+      }
+      nextBefore = rows.length === count ? rows.at(-1)!.id : page.length < limit ? null : page.at(-1)!.id
+      if (nextBefore === null || rows.length === count) break
+      cursor = nextBefore
+    }
+    const posts = groupPosts(rows)
+    return { dialog: target.dialog, messages: rows, nextBefore, source: 'telegram-api',
+      measuredAt: new Date().toISOString(), analysis: summarizePosts(posts),
+      albums: posts.filter(p => p.album).map(p => ({ id: p.id, messageIds: p.messageIds })) }
+  }
+  if (direct) return channelPage(direct)
   return withDialog(name, 'read', async (dialog, run, _, account) => {
+    if (live && dialog.type === 'channel' && dialog.username) {
+      const target = await live.resolve(dialog.username, false, lookup?.refresh)
+      if (target && target.dialog.key !== dialog.key) throw new AtlasError('Channel identity changed.')
+      if (target) return channelPage(target)
+    }
     const result = []
     const address = 'id:' + dialog.id
     for (let i = 0; i < 10; i++) {

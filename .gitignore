@@ -2,6 +2,7 @@ node_modules/
 .tools/
 dist/
 release/
+/marketing/
 media/
 .env*
 *.session*

@@ -2,6 +2,9 @@ import { randomBytes } from 'node:crypto'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { Chat } from '@mtcute/node'
+import { LiveReader } from '../src/live.js'
+import * as telegram from '../src/telegram.js'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js'
@@ -30,6 +33,7 @@ function offline() {
   let access: Access = { mode: 'selected', rules: {} }
   const thread = structuredClone(history)
   const run = vi.fn(async (args: string[]) => {
+    if (args[0] === 'devices') return { current: { app_id: 123 } }
     if (args[0] === 'whoami') return me
     if (args[0] === 'chats') return { chats: [
       { peer: group, last_message: 'private preview' },
@@ -330,4 +334,102 @@ it('keeps the previous login and permissions after an unsuccessful reconnect', a
   expect(reset).not.toHaveBeenCalled()
   expect(vault.saveEncrypted).not.toHaveBeenCalled()
   expect(await login.call({ action: 'health' })).toMatchObject({ verified: true })
+})
+
+function liveFixture() {
+  const { config, access, run } = offline()
+  config.session = Buffer.from(JSON.stringify({ Version: 1, Data: {
+    DC: 2, AuthKey: Buffer.alloc(256).toString('base64'),
+  } })).toString('base64')
+  access().rules[group.key] = 'read'
+  const store = new Store(':memory:', randomBytes(32))
+  const raw = { _: 'channel', id: 55, title: group.name, username: 'BookClub', broadcast: true, accessHash: 1n }
+  const peer = { _: 'peerChannel', channelId: 55 }
+  const albums = [6100, 6084, 6081]
+  const rows = Array.from({ length: 50 }, (_, i) => {
+    const id = 6109 - i
+    const album = albums.find(a => a === id || a + 1 === id)
+    return { id, chat: new Chat(raw as never), raw: {}, date: new Date(0), text: 'post', views: 100,
+      groupedId: album && BigInt('900719925474099' + album),
+      reactions: album && album !== id ? null : { reactions: [
+        { emoji: '👍', count: 2 }, { emoji: 9007199254740993n, count: 1 }, { isPaid: true, count: 1 },
+      ] } }
+  })
+  const api = {
+    importSession: vi.fn(), connect: vi.fn(), destroy: vi.fn(), onConnectionState: { add: vi.fn() },
+    getMe: vi.fn(async () => me), getHistory: vi.fn(async () => rows),
+    call: vi.fn(async (request: { _: string }) => {
+      if (request._ === 'contacts.resolveUsername') return { peer, chats: [raw] }
+      if (request._ === 'messages.getMessagesViews') return { views: [{ views: 0 }, {}] }
+      if (request._ === 'messages.getMessagesReactions') return { updates: [
+        { _: 'updateMessageReactions', peer, msgId: 6109, reactions: { results: [] } },
+      ] }
+      throw Error('Unexpected operation')
+    }),
+  }
+  vi.spyOn(telegram, 'makeClient').mockReturnValue(api as never)
+  const live = new LiveReader(config, store)
+  const read = (refresh = false) => readChat('@BookClub', false, 50, '', 6110, { live, store, refresh })
+  const close = async () => { await live.close(); store.close() }
+  return { api, rows, read, access, raw, close, run, config }
+}
+
+it('reads 50 live channel messages in one request, groups albums and reuses only the connection and peer', async () => {
+  const { api, rows, read, close, run } = liveFixture()
+  try {
+    const page = await read()
+    expect(page).toMatchObject({ nextBefore: 6060, source: 'telegram-api', analysis: {
+      messages: 50, posts: 47, paired: 47, partial: false, views: 4700, reactions: 141, stars: 47,
+      byEmoji: { '👍': 94, 'custom:9007199254740993': 47 }, reactionsPer100Views: 3,
+    } })
+    expect(page.messages).toHaveLength(50)
+    expect(api.getHistory).toHaveBeenCalledWith(expect.anything(), { limit: 50, offset: { id: 6110, date: 0 } })
+    expect(api.call).toHaveBeenCalledTimes(1)
+    rows[0]!.views++
+    expect(await read()).toMatchObject({ analysis: { views: 4701 } })
+    expect(api.getHistory).toHaveBeenCalledTimes(2)
+    expect(api.call).toHaveBeenCalledTimes(1)
+    expect(run.mock.calls).toEqual([[['devices']]])
+    api.onConnectionState.add.mock.calls[0]![0]('offline')
+    await read()
+    expect(api.getMe).toHaveBeenCalledTimes(2)
+    expect(api.call).toHaveBeenCalledTimes(2)
+  } finally { await close() }
+})
+
+it('batches only missing post counters, never increments views, and distinguishes zero from unknown', async () => {
+  const { api, rows, read, close } = liveFixture()
+  try {
+    for (const row of rows.slice(0, 2)) Object.assign(row, { views: null, reactions: null })
+    const page = await read()
+    expect(api.call.mock.calls.slice(1).map(([q]) => q)).toEqual([
+      expect.objectContaining({ _: 'messages.getMessagesViews', increment: false, id: [6109, 6108] }),
+      expect.objectContaining({ _: 'messages.getMessagesReactions', id: [6109, 6108] }),
+    ])
+    expect(page.messages[0]).toMatchObject({ views: 0, reactions: 0, stars: 0 })
+    expect(page.messages[1]).toMatchObject({ views: null, reactions: null, stars: null })
+    expect(page).toMatchObject({ analysis: { paired: 46, partial: true, reactionsPer100Views: 3 } })
+  } finally { await close() }
+})
+
+it('rejects reassigned handles, revoked or expired access, changed profiles and rate limits without stale replies', async () => {
+  const { api, read, close, raw, access, config, rows } = liveFixture()
+  try {
+    await read()
+    api.getHistory.mockRejectedValueOnce(Error('FLOOD_WAIT_10'))
+    await expect(read()).rejects.toThrow('FLOOD_WAIT')
+    raw.id = 56
+    await expect(read(true)).rejects.toThrow()
+    raw.id = 55
+    api.getHistory.mockImplementationOnce(async () => {
+      access().rules[group.key] = { level: 'read', until: Date.now() - 1 }
+      return rows
+    })
+    await expect(read()).rejects.toThrow(/permission/)
+    access().rules[group.key] = 'blocked'
+    await expect(read()).rejects.toThrow(/access/)
+    access().rules[group.key] = 'read'
+    vi.mocked(background.loadBackground).mockReturnValue({ ...config, session: 'changed' })
+    await expect(read()).rejects.toThrow(/Connection changed/)
+  } finally { await close() }
 })

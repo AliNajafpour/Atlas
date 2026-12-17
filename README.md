@@ -2,7 +2,7 @@
 
 Find a promise you made in a group, catch up on a week of messages, pull out a PDF, or send a reply without opening Telegram Desktop. Atlas connects an MCP client such as Codex, Claude or Cursor to **your Telegram account**. You can start with one personal chat. You don't need a channel, a bot, or admin rights.
 
-[Download Atlas](https://github.com/AliNajafpour/Atlas/releases/latest) · [Quick start](#quick-start) · [Automations](#automations) · [Chat access](#chat-access) · [Channels](#channels) · [Upgrading](#upgrading)
+[Download Atlas](https://github.com/AliNajafpour/Atlas/releases/latest) · [Quick start](#quick-start) · [Speed test](#speed-test) · [Public example](#public-example) · [Automations](#automations) · [Chat access](#chat-access) · [Channels](#channels) · [Upgrading](#upgrading)
 
 > **“What did I promise to bring to the trip?”**
 >
@@ -24,6 +24,43 @@ Find a promise you made in a group, catch up on a week of messages, pull out a P
 Atlas brings back the messages and files your profile can access. Your agent does the summarizing, translation and analysis. Ask for the date range it actually covered, especially in busy groups.
 
 **A clear action runs immediately.** Asking for a draft keeps it in the conversation. Asking to send delivers it to Telegram. Atlas tells the agent to clarify uncertain requests in chat and rejects ambiguous chat names. It has no second confirmation window. Your MCP client can still apply its own tool permissions.
+
+## Speed test
+
+**Atlas v0.6.0 read 50 messages in 1.15 seconds** at the median, including channel lookup. Fetching and parsing three public Telegram pages took 7.44 seconds. Repeat reads fetched live messages again in 0.67 seconds.
+
+| 20 rounds on a running server | Median | 95th percentile | Speedup | At least 3× faster |
+| --- | ---: | ---: | ---: | ---: |
+| Telegram public web | 7.441 s | 11.824 s | Baseline | — |
+| Atlas with username lookup | 1.153 s | 1.808 s | 6.45× | 19/20 |
+| Atlas with the same channel ID | 0.671 s | 0.788 s | 11.10× | 20/20 |
+
+The original 20 rounds measured **6.46×** with lookup and **10.57×** on repeat reads. Both cleared 3× in all 20 pairs. The table shows a second 20-round run on the same machine. **Starting Atlas and completing the first read took 6.823 seconds** in the rerun. Cold starts did not meet the 3× target in either run.
+
+<details>
+<summary>How we compared the two routes</summary>
+
+On 17 December 2026 we read [@MatinSenPaii](https://t.me/s/MatinSenPaii?before=6110) message IDs 6060–6109 on Windows x64. Each round paired one public read with two MCP calls. We alternated which route started. The public timer covered three direct HTTPS requests and PowerShell parsing. Atlas used the saved MTProxy route and one SDK call per read, including JSON parsing. The timing excludes host startup, AI reasoning and chart rendering. Other channels and connections can give different results.
+
+For an authorized channel, call `read_chat` with `{"chat":"@MatinSenPaii","before":6110,"count":50,"refresh":true}`, then repeat with `refresh: false`. The second call can reuse the verified channel ID. Both read the messages from Telegram. We divided the public median by each unrounded Atlas median.
+
+Across both runs, 50 message IDs formed 47 posts after grouping three albums. All individual regular reaction counts and paid Star totals matched by post. The largest gap between a live view count and the rounded public display was 75 views. The last rerun read returned 1,343,039 views, 8,866 regular reactions and 18 paid Stars. Counters can change over time.
+
+[Download all 40 timing rows](docs/examples/atlas-benchmark.csv)
+
+</details>
+
+## Public example
+
+**Which posts won on views, reactions and paid Stars?** We ran Atlas's reporting code on 50 public cards from [Pavel Durov's channel](https://t.me/s/durov?before=585). Each metric had a different winner.
+
+![Fifty public posts from Pavel Durov. Photos led with 2.72 visible regular reactions per 100 views, followed by text at 2.47, links at 1.48 and files or clips at 1.30.](docs/images/durov-public.png)
+
+- [Telegram's 13th birthday](https://t.me/durov/541) led with about **8.65 million views**.
+- [Photo post 536](https://t.me/durov/536) led with about **407,700 visible regular reactions**.
+- [The post about digital payments](https://t.me/durov/564) received about **2.08 million paid Stars**, roughly **78%** of all Stars in the sample.
+
+We recorded the [50 public counters and post links](docs/examples/durov-public.csv) on 17 December 2026. The preview showed three regular reaction types per post and a separate paid Star counter. We expanded the rounded K and M labels, then divided the visible regular reactions by total views within each format. The rate across the full sample was **2.09 per 100 views**. These are estimates from public previews. The speed test above used live Telegram API reads through Atlas.
 
 ## Automations
 
@@ -104,7 +141,18 @@ To inspect a profile locally, run `npm run access -- personal` or `npm run activ
 - Ask **“Is Atlas connected?”** for a live account and route check. If the session was revoked, ask **“Reconnect my original Telegram account.”** Scan a fresh QR. Atlas checks the original account before replacing a login.
 - Change the route with `npm run proxy -- personal`. Choosing **No proxy** saves a direct route after a successful connection. A blank field or failed proxy connection never switches you to direct mode.
 - `find_chats` returns `chats` and `nextOffset`. Search covers up to 1,000 active and 1,000 archived dialogs. The `limited` flag indicates a folder may have more. The encrypted lookup index lasts up to five minutes and excludes message previews. Use `refresh: true` after a rename.
-- `read_chat` returns newest first. Set `mine: true` for your own messages and pass `nextBefore` as `before` to continue. Search covers a bounded page per call. Writes and downloads resolve their targets live.
+- `read_chat` returns 1–100 messages, newest first. Set `mine: true` for your own messages and pass `nextBefore` as `before` to continue. Search covers a bounded page per call. Writes and downloads resolve their targets live.
+
+## Analyze a channel you follow
+
+Try **“Read the latest 50 messages from @ExampleFeed. Rank the three most viewed posts, count albums once, and compare reactions per 100 views by format.”**
+
+Use `read_chat` with a joined public broadcast channel's exact handle and `count: 50`. The existing chat access rules apply. The MCP checks the channel ID and reads live history over your saved connection. It can reuse the resolved peer for five minutes. `refresh: true` resolves the username again. A managed channel uses `get_posts` instead and requires `analytics` for counters.
+
+- Raw messages include available views, forwards, comments, emoji counts, paid Stars, an album ID and a measurement time. Custom emoji IDs are strings. Reactor identities are excluded.
+- `analysis` counts each post once. Within the page, albums use the latest item's available views and the earliest item's available reactions. Use `albums` to see the message IDs. When combining pages, group by peer and album before adding counters.
+- `reactionsPer100Views` equals 100 times `pairedReactions` divided by `pairedViews`. It excludes paid Stars and uses only posts with both metrics. A zero denominator produces `null`. Check `paired`, `measuredViews`, `measuredReactions` and `partial` before citing the rankings. Telegram can omit counters. An unavailable value stays `null` and a measured zero stays zero.
+- Telegram supplies the counters directly. Atlas requests missing values in batches with view increments disabled. It never needs a public preview page to run the analysis.
 
 ## Channels
 
@@ -146,7 +194,7 @@ Each profile has a separate login. Reconfigure with the full permission list. Om
 - Place a style guide at `media/work/writing-style.md`. Atlas supplies the guide, writing statistics and examples to the agent. `originalsOnly` excludes forwards and posts of unknown origin.
 - Use `prepare_post` for a local preview. Upload JPEG, PNG, MP4 or PDF files from the profile media folder using relative paths. The combined limit is 50 MiB and a photo may be up to 10 MiB. Send PDFs separately.
 - Run `sync_archive` until `complete` is true. To reconcile older edits and deletions, set `full` on the first call only. Search offline with `npm run archive -- work "topic"`. The archive must fit in memory.
-- Reports reflect the posts covered and their most recent measurements. Missing metrics appear as `null`. In Windows background mode use `reactionIds` to sample up to five archived posts per call.
+- Reports include all available measurements in the archive. Use `refresh: true` to update the latest page or `reactionIds` to refresh up to 100 specific archived messages in one batch. `get_posts` accepts up to 100 messages. Check the measurement dates and `completeHistory` before comparing periods.
 - For scheduling, include an explicit offset such as `2030-06-01T17:30:00+03:30` and allow at least one minute. Queue IDs differ from published IDs. Albums may have multiple queue items.
 
 </details>
@@ -154,11 +202,11 @@ Each profile has a separate login. Reconfigure with the full permission list. Om
 <details>
 <summary>Connection modes and native channel setup</summary>
 
-| Capability | Windows x64 · gotd | Windows, macOS, Linux · native mtcute |
+| Capability | Windows x64 · gotd login | Windows, macOS, Linux · native mtcute |
 | --- | --- | --- |
 | Personal and group chat tools | Yes | No |
-| Channel connection | Short-lived commands and an optional watcher | Persistent client with your Telegram app credentials |
-| Channel metrics | Sampled reactions | Views, reactions, forwards, comments and album IDs when available |
+| Channel connection | Persistent mtcute reader with the saved login, gotd writes and optional watcher | Persistent client with your Telegram app credentials |
+| Channel metrics | Views, reactions, Stars, forwards, comments and albums when available | Same available channel metrics |
 | Single photo | Sent as a document | Sent as a photo |
 | Channel scheduling | Plain text at an absolute time. HTML and single files may be delayed by connection and upload time | Absolute times for text, photos, videos and albums |
 | Albums | Immediate, plain caption, one receipt | Formatted captions and multiple receipts |
@@ -173,7 +221,9 @@ On macOS and Linux, supply the same random `ATLAS_PASSPHRASE` of at least 16 cha
 
 ## Upgrading
 
-**Version 0.5.0 removes Atlas approval dialogs and terminal approval codes.** This includes sends, edits, deletions, publishing, replies, queue changes, access changes and activity reports. Old `review` rules load as `write`. Existing on-demand profiles allow immediate writes in unrestricted chats. Review the profile and host permissions before upgrading a shared or automated installation. Discard pending approval requests from older versions.
+**Version 0.6.0 adds live channel analytics to Windows profiles.** Restart your MCP client after upgrading. Atlas reuses the existing QR login and the selected direct or MTProxy route. On first use it reads the current Telegram device's numeric application ID and stores it in the encrypted profile database. The reader uses the existing session in memory and connects during MCP startup. A cold launch takes additional time. The encrypted files are checked for changes on every access.
+
+**Version 0.5.0 removed Atlas approval dialogs and terminal approval codes.** This includes sends, edits, deletions, publishing, replies, queue changes, access changes and activity reports. Old `review` rules load as `write`. Existing on-demand profiles allow immediate writes in unrestricted chats. Review the profile and host permissions before upgrading a shared or automated installation. Discard pending approval requests from older versions.
 
 Stop the old server. Extract the new ZIP, run `npm ci`, `npm run build` and `npm run install:tg` in the installation folder and restart the MCP client with the same profile name. If the path changed, update the client entry. Saved profiles live outside the project.
 

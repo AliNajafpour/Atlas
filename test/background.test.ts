@@ -108,6 +108,19 @@ it('exposes restricted MCP tools, blocks retargeting and keeps retries idempoten
     const tools = (await client.listTools()).tools
     expect(tools.some(t => t.name === 'get_performance_report')).toBe(true)
     expect(tools.some(t => t.name === 'reply_comment')).toBe(false)
+    const now = new Date().toISOString()
+    const rows = Array.from({ length: 50 }, (_, i) => ({
+      id: 50 - i, date: now, measuredAt: now, views: 100, reactions: 1, stars: 0, forwards: 0, scheduled: false,
+      media: null, album: null, text: 'test', forwarded: false,
+    }))
+    const posts = vi.spyOn(channel, 'posts').mockResolvedValueOnce(rows).mockResolvedValueOnce([{ ...rows[0]!, reactions: 5 }])
+    const stats = await client.callTool({ name: 'get_performance_report', arguments: { refresh: true, reactionIds: [50,49] } })
+    expect(stats.isError).toBeFalsy()
+    expect(posts).toHaveBeenCalledTimes(2)
+    expect(posts).toHaveBeenLastCalledWith(undefined, undefined, 2, [50,49])
+    expect(archived(store).posts).toHaveLength(49)
+    expect(archived(store).posts[0]!.reactions).toBe(5)
+    expect(archived(store).posts.some(p => p.id === 49)).toBe(false)
     const args = { text: 'سلام', requestId: 'message_1' }
     const call = (extra = {}) => client.callTool({ name: 'publish_post', arguments: { ...args, ...extra } })
     expect((await call({ peer: '@other' })).isError).toBe(true)
@@ -135,6 +148,12 @@ it('defaults to read access, hides analytics and publishes only with permission 
       expect(names).not.toContain('download_media')
       expect(names).not.toContain('get_performance_report')
       expect(names).not.toContain('manage_schedule')
+      const sample = readMessages({ peer, messages: [{ id: 57, date: 1766000000, text: 'test' }] }, 177, false)
+      vi.spyOn(channel, 'posts').mockResolvedValue([{ ...sample[0]!, views: 55, reactions: 7, stars: 2, byEmoji: [{ emoji: '❤', count: 7 }] }])
+      const page = await client.callTool({ name: 'get_posts', arguments: { count: 100 } })
+      expect(page.isError).toBeFalsy()
+      expect(JSON.parse((page.content as { text: string }[])[0]!.text)[0]).toMatchObject({ views: null, reactions: null, stars: null, byEmoji: null })
+      expect((await client.callTool({ name: 'get_posts', arguments: { count: 101 } })).isError).toBe(true)
       const args = { text: 'test', requestId: 'publish-123' }
       const call = (extra = {}) => client.callTool({ name: 'publish_post', arguments: { ...args, ...extra } })
       if (access.length === 1) expect((await call()).isError).toBe(true)

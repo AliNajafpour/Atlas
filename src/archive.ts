@@ -12,7 +12,7 @@ export function archived(store: Store): Archive {
 }
 
 function rememberOrigins(store: Store, prior: Map<number, Post>, rows: Post[]) {
-  return rows.map(p => ({ ...p, reactions: p.reactions ?? prior.get(p.id)?.reactions ?? null,
+  return rows.map(p => ({ ...p, reactions: p.measuredAt ? p.reactions : p.reactions ?? prior.get(p.id)?.reactions ?? null,
     forwarded: p.forwarded ?? (store.get('authored:' + p.id) ? false : null) }))
 }
 

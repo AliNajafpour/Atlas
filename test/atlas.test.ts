@@ -290,3 +290,13 @@ it('constructs the native client for direct connections and rejects invalid prox
   await client.destroy()
   expect(() => makeClient({ ...config, proxyLink: '' })).toThrow(/MTProxy/)
 })
+
+it('counts an album once across periods, uses preview views and keeps different channels separate', () => {
+  const first = { id: 9, peerId: 1, date: '2026-12-08T23:59:59Z', text: 'caption', media: 'photo', album: '1',
+    views: 120, reactions: 5, stars: 2, forwarded: false, forwards: 0, scheduled: false }
+  const last = { ...first, id: 10, date: '2026-12-09T00:00:01Z', views: 100, reactions: null, stars: null }
+  const stats = report([last, first, { ...first, peerId: 2, views: null, reactions: 40 }], 7, '2026-12-16T00:00:00Z')
+  expect(stats.current.posts).toBe(0)
+  expect(stats.previous).toMatchObject({ posts: 2, messages: 3, paired: 1, pairedViews: 100, reactions: 45,
+    pairedReactions: 5, reactionsPer100Views: 5, stars: 4, partial: true })
+})

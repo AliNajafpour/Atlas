@@ -50,16 +50,25 @@ export function protect(data: Buffer, operation: 'Protect' | 'Unprotect') {
   return Buffer.from(result.stdout, 'base64')
 }
 
+// Windows DPAPI starts PowerShell. Recheck bytes on every call, only decrypt a changed file.
+const unlocked = new Map<string, { bytes: Buffer, value: unknown }>()
+
 export function loadEncrypted(name: string): unknown {
+  const path = join(dataDir(), name)
   let raw: Buffer
   try {
-    raw = readFileSync(join(dataDir(), name))
+    raw = readFileSync(path)
   } catch (err) {
+    unlocked.delete(path)
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined
     throw new AtlasError('Cannot read the local Atlas connection.')
   }
   try {
-    return JSON.parse(protect(raw, 'Unprotect').toString('utf8'))
+    const cached = unlocked.get(path)
+    if (cached?.bytes.equals(raw)) return structuredClone(cached.value)
+    const value = JSON.parse(protect(raw, 'Unprotect').toString('utf8'))
+    if (process.platform === 'win32') unlocked.set(path, { bytes: raw, value: structuredClone(value) })
+    return value
   } catch {
     throw new AtlasError('Cannot unlock this connection. Check your OS account or vault passphrase.')
   }

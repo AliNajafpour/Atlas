@@ -1,4 +1,5 @@
 import { createInterface } from 'node:readline/promises'
+import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
@@ -13,6 +14,7 @@ import { BackgroundChannel, checkAccount, hasBackground, loadBackground, setupBa
 import { search, sync } from './archive.js'
 import { requestAccess, readChat, findChats, describeAccess, grantMinutes } from './chats.js'
 import { agentLogin, chooseConnection } from './login.js'
+import { LiveReader } from './live.js'
 import { register } from './register.js'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
@@ -30,7 +32,9 @@ async function connect(config: Settings): Promise<Context> {
   const guide = join(config.media ? root : mediaRoot, 'writing-style.md')
   if (config.mode === 'background') {
     const bg = loadBackground()
-    return { channel: new BackgroundChannel(bg, config.username), store: openStore(true, bg.storageKey), mediaRoot, guide }
+    const store = openStore(true, bg.storageKey)
+    const live = action === 'serve' ? new LiveReader(bg, store) : undefined
+    return { channel: new BackgroundChannel(bg, config.username, live), store, mediaRoot, guide }
   }
   const profile = loadProfile()
   if (!profile) throw new AtlasError('Run npm run setup for this profile.')
@@ -162,7 +166,8 @@ async function main() {
     clearTimeout(timer)
     await syncing
     ctx.store.delete('chat-index')
-    ctx.channel = new BackgroundChannel(loadBackground(), config.username)
+    const bg = loadBackground()
+    ctx.channel = new BackgroundChannel(bg, config.username, new LiveReader(bg, ctx.store))
   }) : undefined
   const server = createServer(config.username, context, background, config.permissions, alias, login)
   async function shutdown() {
@@ -179,6 +184,12 @@ async function main() {
   process.stdin.once('end', shutdown)
   process.once('SIGINT', shutdown)
   process.once('SIGTERM', shutdown)
+  if (background && prior && hasBackground()) {
+    const ready = context(false).then(({ channel }) => channel instanceof BackgroundChannel ? channel.live?.connect() : undefined)
+      .catch(() => console.error('Atlas will retry connecting on the next read.'))
+    // Give a configured session time to connect, but keep offline tools available.
+    await Promise.race([ready, delay(4000, undefined, { ref: false })])
+  }
   await server.connect(new StdioServerTransport())
 }
 

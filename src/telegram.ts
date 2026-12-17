@@ -1,4 +1,4 @@
-import { TelegramClient, InputMedia, MemoryStorage, MtProxyTcpTransport, getMarkedPeerId, type Message } from '@mtcute/node'
+import { TelegramClient, InputMedia, MemoryStorage, MtProxyTcpTransport, getMarkedPeerId, type Message, type ReactionCount } from '@mtcute/node'
 import { type Content, formattedText, type Prepared } from './content.js'
 import { AtlasError, checkChannel, connectionName, parseProxy, type Profile, scheduleTime } from './policy.js'
 
@@ -9,7 +9,7 @@ export function makeClient(config: Pick<Profile, 'apiId' | 'apiHash' | 'proxyLin
     ...(config.proxyLink === null ? {} : { transport: new MtProxyTcpTransport(parseProxy(config.proxyLink)) }),
     disableUpdates: !login, logLevel: 0,
     reconnectionStrategy: state => state.consequentFails >= 3 ? false : 1000,
-    initConnectionOptions: { deviceModel: 'Atlas local MCP', appVersion: '0.4.0' },
+    initConnectionOptions: { deviceModel: 'Atlas local MCP', appVersion: '0.6.0' },
   })
 }
 
@@ -30,21 +30,37 @@ export async function verify(client: TelegramClient, username: string, pinned?: 
   return { peer, info }
 }
 
+export function reactionCounts(counts?: ReactionCount[]) {
+  const regular = counts?.filter(r => !r.isPaid)
+  const byEmoji = regular?.map(r => ({ emoji: typeof r.emoji === 'string' ? r.emoji : 'custom:' + r.emoji.toString(), count: r.count }))
+  return {
+    reactions: regular?.reduce((total, r) => total + r.count, 0) ?? null,
+    byEmoji: byEmoji ?? null,
+    stars: counts?.reduce((total, r) => total + (r.isPaid ? r.count : 0), 0) ?? null,
+  }
+}
+
 export function summarize(message: Message, channelId: number) {
   if (message.chat.id !== channelId) throw new AtlasError('Unexpected message origin.')
   return {
     id: message.id, date: message.date.toISOString(), text: message.text,
     media: message.media?.type ?? null, album: message.groupedId?.toString() ?? null,
     forwarded: !!message.forward, views: message.views, forwards: message.forwards,
-    reactions: message.reactions?.reactions.reduce((total, reaction) => total + reaction.count, 0) ?? 0,
+    ...reactionCounts(message.reactions?.reactions),
+    peerId: channelId, source: 'telegram-api' as const, measuredAt: new Date().toISOString(),
     scheduled: message.isScheduled, comments: message.replies?.hasComments ? message.replies.count : null,
   }
 }
-export type Post = Omit<ReturnType<typeof summarize>, 'media' | 'forwarded' | 'reactions' | 'comments'> & {
+export type Post = Omit<ReturnType<typeof summarize>, 'media' | 'forwarded' | 'reactions' | 'comments' | 'byEmoji' | 'stars' | 'measuredAt' | 'source' | 'peerId'> & {
+  peerId?: number
+  source?: 'telegram-api'
   media: string | null
   forwarded: boolean | null
   reactions: number | null
   comments?: number | null
+  byEmoji?: { emoji: string, count: number }[] | null
+  stars?: number | null
+  measuredAt?: string
 }
 
 export class Channel {
@@ -82,8 +98,9 @@ export class Channel {
     return { ...info, via: this.via, subscribers: details.full.participantsCount ?? null }
   }
 
-  async posts(before?: number, query?: string, limit = 100) {
+  async posts(before?: number, query?: string, limit = 100, ids?: number[]) {
     const { peer } = await this.authorize()
+    if (ids) return (await this.client.getMessages(peer, ids)).flatMap(m => m && !m.isService ? [summarize(m, this.channelId)] : [])
     const results = query
       ? await this.client.searchMessages({ chatId: peer, query, limit, offset: before })
       : await this.client.getHistory(peer, { limit, offset: before ? { id: before, date: 0 } : undefined })
