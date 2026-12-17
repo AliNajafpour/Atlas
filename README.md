@@ -52,15 +52,15 @@ Across both runs, 50 message IDs formed 47 posts after grouping three albums. Al
 
 ## Public example
 
-**Which posts won on views, reactions and paid Stars?** We ran Atlas's reporting code on 50 public cards from [Pavel Durov's channel](https://t.me/s/durov?before=585). Each metric had a different winner.
+**Which posts led on views, reactions and paid Stars?** We ran Atlas's reporting code on 50 posts from [Pavel Durov's channel](https://t.me/s/durov?before=585). Fetching and parsing three public Telegram pages took **10.38 seconds** in this run. That timer covered the public web extraction only. We calculated the statistics and rendered the chart afterward.
 
-![Fifty public posts from Pavel Durov. Photos led with 2.72 visible regular reactions per 100 views, followed by text at 2.47, links at 1.48 and files or clips at 1.30.](docs/images/durov-public.png)
+![Fifty public posts from Pavel Durov. Files and clips had the highest median views at 3.92 million. Photos led with 2.72 visible reactions per 100 views. The top five posts for each metric accounted for 20.3% of views, 31.8% of reactions and 84.5% of Stars.](docs/images/durov-public.png)
 
 - [Telegram's 13th birthday](https://t.me/durov/541) led with about **8.65 million views**.
-- [Photo post 536](https://t.me/durov/536) led with about **407,700 visible regular reactions**.
+- [Photo post 536](https://t.me/durov/536) drew **407,700 visible regular reactions**, or 45.8% of the photo total. Excluding it drops the photo rate from 2.72 to 1.85 reactions per 100 views, below text at 2.47.
 - [The post about digital payments](https://t.me/durov/564) received about **2.08 million paid Stars**, roughly **78%** of all Stars in the sample.
 
-We recorded the [50 public counters and post links](docs/examples/durov-public.csv) on 17 December 2026. The preview showed three regular reaction types per post and a separate paid Star counter. We expanded the rounded K and M labels, then divided the visible regular reactions by total views within each format. The rate across the full sample was **2.09 per 100 views**. These are estimates from public previews. The speed test above used live Telegram API reads through Atlas.
+We recorded the [50 public counters and post links](docs/examples/durov-public.csv) on 17 December 2026. The preview showed three regular reaction types per post and a separate paid Star counter. We expanded the rounded K and M labels, then divided the visible regular reactions by total views within each format. The rate across the full sample was **2.09 per 100 views**. We ranked the posts separately for each metric. Older posts had more time to collect views and reactions, so the differences describe this sample only.
 
 ## Automations
 
