@@ -1,4 +1,4 @@
-import { TelegramClient, InputMedia, MemoryStorage, MtProxyTcpTransport, getMarkedPeerId, type Message, type ReactionCount } from '@mtcute/node'
+import { TelegramClient, InputMedia, MemoryStorage, MtProxyTcpTransport, getMarkedPeerId, type Message, type ReactionCount, type tl } from '@mtcute/node'
 import { type Content, formattedText, type Prepared } from './content.js'
 import { AtlasError, checkChannel, connectionName, parseProxy, type Profile, scheduleTime } from './policy.js'
 
@@ -9,7 +9,7 @@ export function makeClient(config: Pick<Profile, 'apiId' | 'apiHash' | 'proxyLin
     ...(config.proxyLink === null ? {} : { transport: new MtProxyTcpTransport(parseProxy(config.proxyLink)) }),
     disableUpdates: !login, logLevel: 0,
     reconnectionStrategy: state => state.consequentFails >= 3 ? false : 1000,
-    initConnectionOptions: { deviceModel: 'Atlas local MCP', appVersion: '0.6.0' },
+    initConnectionOptions: { deviceModel: 'Atlas local MCP', appVersion: '0.7.0' },
   })
 }
 
@@ -61,6 +61,45 @@ export type Post = Omit<ReturnType<typeof summarize>, 'media' | 'forwarded' | 'r
   byEmoji?: { emoji: string, count: number }[] | null
   stars?: number | null
   measuredAt?: string
+}
+
+type AuthorizePost = () => Promise<{ peer: tl.TypeInputPeer }>
+
+export async function publishPost(client: TelegramClient, username: string, authorize: AuthorizePost, post: Prepared) {
+  const { peer } = await authorize()
+  const channelId = getMarkedPeerId(peer)
+  const media = []
+  for (const [index, file] of post.files.entries()) {
+    const uploaded = await client.uploadFile({ file: file.bytes, fileName: file.name })
+    const options = { caption: index === 0 ? post.text : undefined, fileName: file.name }
+    if (file.kind === 'photo') media.push(InputMedia.photo(uploaded, options))
+    else if (file.kind === 'video') media.push(InputMedia.video(uploaded, options))
+    else media.push(InputMedia.document(uploaded, options))
+  }
+  if (media.length && getMarkedPeerId((await authorize()).peer) !== channelId) throw new AtlasError('Channel changed during upload.')
+  const options = { sendAs: peer, schedule: scheduleTime(post.preview.scheduleAt) }
+  let sent: Message[]
+  if (media.length > 1) sent = await client.sendMediaGroup(peer, media, options)
+  else if (media[0]) sent = [await client.sendMedia(peer, media[0], options)]
+  else sent = [await client.sendText(peer, post.text, options)]
+  if (sent.length !== Math.max(1, media.length) || sent.some(message => message.chat.id !== channelId || !!message.isScheduled !== !!options.schedule)) throw new AtlasError('Check delivery in Telegram.')
+  return sent.map(message => ({
+    id: message.id, scheduled: message.isScheduled, date: message.date.toISOString(),
+    url: message.isScheduled ? undefined : 'https://t.me/' + username + '/' + message.id,
+  }))
+}
+
+export async function editPost(client: TelegramClient, authorize: AuthorizePost, id: number, text: string, format: Content['format']) {
+  const { peer } = await authorize()
+  const channelId = getMarkedPeerId(peer)
+  const [post] = await client.getMessages(peer, id)
+  if (!post || post.id !== id || post.chat.id !== channelId || post.isService) throw new AtlasError('Post unavailable.')
+  if (getMarkedPeerId((await authorize()).peer) !== channelId) throw new AtlasError('Channel changed before editing.')
+  const result = await client.editMessage({
+    chatId: peer, message: id, text: formattedText(text, format, !!post.media && post.media.type !== 'webpage'),
+  })
+  if (result.id !== id) throw new AtlasError('Check the edited message in Telegram.')
+  return summarize(result, channelId)
 }
 
 export class Channel {
@@ -175,37 +214,12 @@ export class Channel {
     return (await this.client.getAllScheduledMessages(peer)).map(message => summarize(message, this.channelId))
   }
 
-  async publish(post: Prepared) {
-    const { peer } = await this.authorize()
-    const media = []
-    for (const [index, file] of post.files.entries()) {
-      const uploaded = await this.client.uploadFile({ file: file.bytes, fileName: file.name })
-      const options = { caption: index === 0 ? post.text : undefined, fileName: file.name }
-      if (file.kind === 'photo') media.push(InputMedia.photo(uploaded, options))
-      else if (file.kind === 'video') media.push(InputMedia.video(uploaded, options))
-      else media.push(InputMedia.document(uploaded, options))
-    }
-    if (media.length) await this.authorize()
-    const options = { sendAs: peer, schedule: scheduleTime(post.preview.scheduleAt) }
-    let sent: Message[]
-    if (media.length > 1) sent = await this.client.sendMediaGroup(peer, media, options)
-    else if (media[0]) sent = [await this.client.sendMedia(peer, media[0], options)]
-    else sent = [await this.client.sendText(peer, post.text, options)]
-    if (sent.length !== Math.max(1, media.length) || sent.some(message => message.chat.id !== this.channelId || !!message.isScheduled !== !!options.schedule)) throw new AtlasError('Check delivery in Telegram.')
-    return sent.map(message => ({
-      id: message.id, scheduled: message.isScheduled, date: message.date.toISOString(),
-      url: message.isScheduled ? undefined : 'https://t.me/' + this.username + '/' + message.id,
-    }))
+  publish(post: Prepared) {
+    return publishPost(this.client, this.username, () => this.authorize(), post)
   }
 
-  async edit(id: number, text: string, format: Content['format']) {
-    const { peer } = await this.authorize()
-    const [post] = await this.client.getMessages(peer, id)
-    if (!post || post.chat.id !== this.channelId || post.isService) throw new AtlasError('Post unavailable.')
-    const result = await this.client.editMessage({
-      chatId: peer, message: id, text: formattedText(text, format, !!post.media && post.media.type !== 'webpage'),
-    })
-    return summarize(result, this.channelId)
+  edit(id: number, text: string, format: Content['format']) {
+    return editPost(this.client, () => this.authorize(), id, text, format)
   }
 
   async changeSchedule(id: number, action: 'cancel' | 'reschedule', when?: string) {

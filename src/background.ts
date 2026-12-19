@@ -4,9 +4,9 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import { formattedText, type Content, type Prepared } from './content.js'
 import { checkBinary, checkCache, savedLogin, workspace, type LoginPrompt, type Run } from './gotd.js'
-import { AtlasError, connectionName, scheduleTime } from './policy.js'
+import { AtlasError, checkChannel, connectionName, scheduleTime } from './policy.js'
 import type { LiveReader } from './live.js'
-import type { Post } from './telegram.js'
+import { editPost, publishPost, type Post } from './telegram.js'
 import { askProxy } from './setup.js'
 import { dataDir, loadEncrypted, saveEncrypted } from './vault.js'
 
@@ -98,9 +98,10 @@ export function readMessages(data: unknown, channelId: number, scheduled: boolea
   })).sort((a, b) => b.id - a.id)
 }
 
-export function validateBackground(post: Prepared) {
+export function validateBackground(post: Prepared, live = false) {
   const { text, format, scheduleAt } = post.preview
   if (text.includes('\0')) throw new AtlasError('Remove null characters from the post.')
+  if (live && !scheduleAt) return
   if (post.files.length > 1 && (format === 'html' || scheduleAt)) {
     throw new AtlasError('Background albums require a plain caption and immediate delivery.')
   }
@@ -149,11 +150,32 @@ export class BackgroundChannel {
     })
   }
 
-  info() { return this.verified(async (_run, _peer, _dir, info) => ({ ...info, via: connectionName(this.config.proxyLink), watch: this.watchState })) }
+  async info() {
+    const via = connectionName(this.config.proxyLink)
+    if (!this.live) return this.verified(async (_run, _peer, _dir, info) => ({ ...info, via, watch: this.watchState }))
+    const { channel, dialog } = await this.target()
+    let subscribers = channel.membersCount
+    if (subscribers === null) {
+      const details = await (await this.live.connect()).getFullChat(channel.inputPeer)
+      this.live.checkConnection()
+      if (details.id !== channel.id || details.full._ !== 'channelFull') throw new AtlasError('Unexpected channel details.')
+      subscribers = details.full.participantsCount ?? null
+    }
+    return { id: dialog.id, username: this.username, administrator: true, subscribers, mode: 'gotd', via, watch: this.watchState }
+  }
   private async target() {
     const target = await this.live!.resolve(this.username, true)
-    if (!target) throw new AtlasError('Managed channel unavailable.')
+    if (!target || target.dialog.id !== this.config.channelId) throw new AtlasError('Managed channel unavailable.')
     return target
+  }
+
+  private async postingPeer() {
+    const { channel } = await this.target()
+    checkChannel({
+      id: channel.id, username: channel.username, channel: channel.chatType === 'channel',
+      canPost: channel.isCreator || !!channel.adminRights?.postMessages,
+    }, this.username)
+    return { peer: channel.inputPeer }
   }
 
   authorize() { return this.live ? this.target() : this.info() }
@@ -234,7 +256,10 @@ export class BackgroundChannel {
     return this.verified(async (run, peer) => readMessages(await run(['schedule', 'list', peer]), this.config.channelId, true))
   }
 
-  publish(post: Prepared) {
+  async publish(post: Prepared) {
+    if (this.live && !post.preview.scheduleAt) {
+      return publishPost(await this.live.connect(), this.username, () => this.postingPeer(), post)
+    }
     return this.verified(async (run, peer, dir) => {
       const paths = post.files.map((file, index) => {
         const path = join(dir, index + '-' + file.name)
@@ -250,7 +275,11 @@ export class BackgroundChannel {
     })
   }
 
-  edit(id: number, text: string, format: Content['format']) {
+  async edit(id: number, text: string, format: Content['format']) {
+    if (this.live) {
+      await editPost(await this.live.connect(), () => this.postingPeer(), id, text, format)
+      return { id, edited: true }
+    }
     return this.verified(async (run, peer, dir) => {
       const posts = await this.read(run, peer, id + 1, 2)
       const post = posts.find(m => m.id === id)

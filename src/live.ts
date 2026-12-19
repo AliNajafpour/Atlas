@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { Chat, ReactionCount, type Message, type TelegramClient } from '@mtcute/node'
+import { Chat, ReactionCount, User, type Message, type Peer, type TelegramClient } from '@mtcute/node'
 import { defaultProductionFallbackDcs } from '@mtcute/node/utils.js'
 import { z } from 'zod'
 import { loadBackground, type BackgroundProfile } from './background.js'
@@ -11,18 +11,24 @@ import { groupPosts } from './reports.js'
 import { makeClient, reactionCounts, summarize } from './telegram.js'
 
 // gotd/session v1. Import the existing authorization only into mtcute's MemoryStorage.
-// The login and all writes stay on the original gotd route.
+// Login stays on gotd. Reuse its session and proxy for verified reads and writes.
 const saved = z.object({
   Version: z.literal(1),
   Data: z.object({ DC: z.int().positive(), AuthKey: z.base64() }),
 })
 
 type Target = { dialog: Dialog, channel: Chat, managed: boolean }
+type Conversation = { dialog: Dialog, peer: Peer }
+export function dialogOf(peer: Peer): Dialog {
+  const type = peer.type === 'user' ? 'user' : peer.chatType === 'group' ? 'chat' : 'channel'
+  const id = peer.raw.id
+  return { type, id, key: type + ':' + id, name: peer.displayName, username: peer.username ?? undefined }
+}
 export class LiveReader {
   private connection?: Promise<TelegramClient>
   private verified = false
   private closed = false
-  private peers = new Map<string, { target: Target, until: number }>()
+  private peers = new Map<string, { target: Target | Conversation, until: number }>()
 
   constructor(private config: BackgroundProfile, private store: Store) {}
 
@@ -77,15 +83,29 @@ export class LiveReader {
     await client?.destroy()
   }
 
-  private check(target: Target, chat = target.channel) {
+  checkConnection() {
     const current = loadBackground()
     const { accountId, channelId, session, proxyLink } = this.config
     if (this.closed || !this.verified || current.accountId !== accountId || current.session !== session ||
         current.proxyLink !== proxyLink || current.channelId !== channelId || current.storageKey !== this.config.storageKey ||
         current.username !== this.config.username) {
       void this.close().catch(() => {})
-      throw new AtlasError('Connection changed. Refresh Atlas before reading.')
+      throw new AtlasError('Connection changed. Refresh Atlas before continuing.')
     }
+    return current
+  }
+
+  checkDialog(dialog: Dialog, write = false) {
+    const { accountId, channelId } = this.checkConnection()
+    const access = level(policy(accountId), dialog.key)
+    if (dialog.key === 'channel:' + channelId || access === 'blocked' || write && access !== 'write') {
+      throw new AtlasError('Chat permission denied.')
+    }
+    return accountId
+  }
+
+  private check(target: Target, chat = target.channel) {
+    const { accountId, channelId } = this.checkConnection()
     if (chat.id !== target.channel.id || chat.chatType !== 'channel' || !chat.isMember ||
         chat.username?.toLowerCase() !== target.dialog.username?.toLowerCase()) {
       throw new AtlasError('Channel identity changed or unavailable.')
@@ -98,26 +118,48 @@ export class LiveReader {
   }
 
   async resolve(username: string, managed = false, refresh = false): Promise<Target | undefined> {
+    const target = await this.lookup(username, managed, refresh)
+    if (target && 'channel' in target) return target
+  }
+
+  async lookup(username: string, managed = false, refresh = false): Promise<Target | Conversation | undefined> {
     const name = username.toLowerCase()
     const client = await this.connect()
+    this.checkConnection()
     const cached = this.peers.get(name)
-    if (!managed && !refresh && cached && !cached.target.managed && cached.until > Date.now()) {
-      this.check(cached.target)
+    if (!managed && !refresh && cached && cached.until > Date.now()) {
+      if ('channel' in cached.target) {
+        if (cached.target.managed) throw new AtlasError('Use managed channel tools.')
+        this.check(cached.target)
+      } else this.checkDialog(cached.target.dialog)
       return cached.target
     }
-    const { peer, chats } = await client.call({ _: 'contacts.resolveUsername', username: name })
+    const { peer, chats, users } = await client.call({ _: 'contacts.resolveUsername', username: name })
     const raw = peer._ === 'peerChannel' && chats.find(c => c._ === 'channel' && c.id === peer.channelId)
-    if (!raw || raw._ !== 'channel' || !raw.broadcast) {
+    const user = peer._ === 'peerUser' && users.find(u => u._ === 'user' && u.id === peer.userId)
+    const resolved = raw && raw._ === 'channel' ? new Chat(raw) : user && user._ === 'user' ? new User(user) : undefined
+    if (!resolved || managed && (resolved.type !== 'chat' || resolved.chatType !== 'channel')) {
       if (cached) throw new AtlasError('Channel identity changed or unavailable.')
       return
     }
-    const channel = new Chat(raw)
-    const dialog: Dialog = { key: 'channel:' + raw.id, type: 'channel', id: raw.id, name: raw.title, username: raw.username }
-    const target = { channel, managed, dialog }
-    if (raw.username?.toLowerCase() !== name || cached && cached.target.dialog.id !== raw.id) {
-      throw new AtlasError('Channel username changed ownership. Check the destination.')
+    const dialog = dialogOf(resolved)
+    if (dialog.username?.toLowerCase() !== name || cached && cached.target.dialog.key !== dialog.key) {
+      throw new AtlasError('Username changed ownership. Check the destination.')
     }
-    this.check(target)
+    let target: Target | Conversation
+    if (resolved.type === 'chat' && resolved.chatType === 'channel') {
+      target = { channel: resolved, managed, dialog }
+      this.check(target)
+    } else {
+      this.checkDialog(dialog)
+      const [current] = await client.getPeerDialogs(resolved.inputPeer)
+      if (!current || current.peer.id !== resolved.id || current.peer.username?.toLowerCase() !== name ||
+          (current.peer.type === 'user' ? current.peer.isDeleted : !current.peer.isMember)) {
+        throw new AtlasError('No matching existing dialog. Check the chat name.')
+      }
+      this.checkDialog(dialog)
+      target = { dialog, peer: current.peer }
+    }
     this.peers.set(name, { target, until: Date.now() + 300_000 })
     return target
   }

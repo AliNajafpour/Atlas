@@ -57,8 +57,8 @@ function saveMedia(root: string, kind: string, id: number, bytes: Buffer) {
 export function createServer(username: string, context: (watch?: boolean) => Promise<Context>, background = false,
   access: readonly Permission[] = ['read'], profile = 'personal', login?: ReturnType<typeof agentLogin>) {
   const allowed = (key: Permission) => access.includes(key)
-  const limits = background ? ' Public channel reads include available live metrics. Use @username for fast channel lookup. Linked discussions are unavailable. Single pictures arrive as documents. Albums require immediate plain captions. Scheduled files and HTML may be delayed by upload or connection time.' : ''
-  const server = new Server({ name: 'atlas', version: '0.6.0' }, {
+  const limits = background ? ' Use @username for fast chat lookup and sends. Public channel reads include available live metrics. Linked discussions are unavailable. Immediate images post as photos. Scheduled images arrive as documents. Albums require immediate delivery. Scheduled files and HTML may be delayed by upload or connection time.' : ''
+  const server = new Server({ name: 'atlas', version: '0.7.0' }, {
     capabilities: { tools: {} },
     instructions: (username ? 'Managed channel tools are pinned to @' + username + '. ' : '') +
       (background ? 'Use chat tools only for chats the user explicitly names. Only change access, show activity or start sign-in if the user explicitly asks. Never expand access to fulfill a different task. Never request passwords, login tokens or proxy secrets in chat. ' : '') +
@@ -96,7 +96,7 @@ export function createServer(username: string, context: (watch?: boolean) => Pro
   ) {
     if (!username) return
     localTool(name, description, schema, readOnly, async input => {
-      const ctx = await context()
+      const ctx = await context(name !== 'prepare_post')
       if (name === 'manage_drafts' || name === 'search_archive') await ctx.channel.authorize()
       return run(input, ctx)
     })
@@ -144,7 +144,7 @@ export function createServer(username: string, context: (watch?: boolean) => Pro
     localTool('change_chat_message', 'Send text, edit your outgoing message or delete it for everyone immediately on a clear user request. If the destination, message or action is ambiguous, ask the user in chat first.', z.strictObject({
       chat, action: z.enum(['send', 'edit', 'delete']), id: messageId.optional(), text: z.string().min(1).max(4096).optional(), requestId,
     }), false, async ({ chat, action, id, text, requestId }) => changeChat(chat, action, id, text, async (target, data, execute, original) =>
-      ({ ...await deliver((await context(false)).store, profile, target, action, requestId, data, execute, [], original) as object, chat: target.key })))
+      ({ ...await deliver((await context(false)).store, profile, target, action, requestId, data, execute, [], original) as object, chat: target.key }), await lookup(true)))
   }
   tool('get_posts', 'Read posts newest first. Pass the last ID as before for older posts.', z.strictObject({ ...pagination, count: historyCount }), true,
     async ({ before, count }, { channel }) => visible(await channel.posts(before, undefined, count)))
@@ -237,14 +237,14 @@ export function createServer(username: string, context: (watch?: boolean) => Pro
   tool('prepare_post', 'Preview and validate formatted text and media locally. No Telegram write.' + limits, content, true,
     async (input, ctx) => {
       const post = await prepare(input, ctx.mediaRoot)
-      if (background) validateBackground(post)
+      if (background) validateBackground(post, 'live' in ctx.channel && !!ctx.channel.live)
       return post.preview
     })
 
   if (allowed('publish') || allowed('schedule')) tool('publish_post', 'Send or schedule a new channel post only when the user asks. HTML supports Telegram formatting. Use one request ID across retries.' + limits,
     content.extend({ requestId }), false, async ({ requestId, ...input }, ctx) => {
       const post = await prepare(input, ctx.mediaRoot)
-      if (background) validateBackground(post)
+      if (background) validateBackground(post, 'live' in ctx.channel && !!ctx.channel.live)
       const action = post.preview.scheduleAt ? 'schedule' : 'publish'
       if (!allowed(action)) throw new AtlasError('Action disabled for this profile.')
       return deliver(ctx.store, profile, username, action, requestId, post.preview,

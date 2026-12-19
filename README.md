@@ -8,6 +8,20 @@ Find a promise you made in a group, catch up on a week of messages, pull out a P
 >
 > Search my own messages in Weekend Crew from the past two weeks. Check the later replies for changes. Give me a packing list with the date and message ID behind each item.
 
+## Faster messaging in v0.7.0
+
+Atlas now reuses its Telegram connection and looks up an exact `@username` directly. **Median send time fell from 13.15 s to 0.89 s** in a private test chat. Each send still checks the recipient and your permissions.
+
+| Task | v0.6.0 | v0.7.0 | Speedup |
+| --- | ---: | ---: | ---: |
+| Send a text | 13.15 s | 0.89 s | 14.8× |
+| Read back the message | 2.75 s | 0.43 s | 6.3× |
+| Check the managed channel | 3.45 s | 0.45 s | 7.6× |
+
+These are medians of three successful calls per task on Windows through one MTProxy, excluding server startup and assistant response time. The messages covered English, Persian with emoji, and multiline text. One earlier send attempt failed before delivery. [All timings and failures](docs/examples/atlas-delivery.csv)
+
+Immediate channel posts now display a single image as a photo. Upload speed still matters. In a separate private test, a 729 KB photo took 21.48 s to deliver, including 19.56 s to upload.
+
 ## Quick start
 
 Use **Windows x64** and **Node.js 22.16+** with npm for personal chats and groups. The Windows setup uses [gotd CLI](https://github.com/gotd/cli), so you can sign in without your own Telegram API ID or hash.

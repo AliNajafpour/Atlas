@@ -2,7 +2,9 @@ import { randomBytes } from 'node:crypto'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Chat } from '@mtcute/node'
+import { Chat, User } from '@mtcute/node'
+import { content, prepare } from '../src/content.js'
+import { deliver } from '../src/delivery.js'
 import { LiveReader } from '../src/live.js'
 import * as telegram from '../src/telegram.js'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -371,8 +373,92 @@ function liveFixture() {
   const live = new LiveReader(config, store)
   const read = (refresh = false) => readChat('@BookClub', false, 50, '', 6110, { live, store, refresh })
   const close = async () => { await live.close(); store.close() }
-  return { api, rows, read, access, raw, close, run, config }
+  return { api, rows, read, access, raw, close, run, config, live, store }
 }
+
+it('reuses the verified session for private messages, rejects retargeting and never repeats an uncertain send', async () => {
+  const { api, access, live, store, run, close } = liveFixture()
+  const user = { _: 'user', id: 33, firstName: 'Alex', username: 'testalex', accessHash: 1n }
+  const peer = new User(user as never)
+  const message = { id: 51, chat: peer, isOutgoing: true, raw: {}, date: new Date(), text: 'تست' }
+  const sendText = vi.fn(async () => message)
+  const getPeerDialogs = vi.fn(async () => [{ peer }])
+  const getMessages = vi.fn(async () => [message])
+  const editMessage = vi.fn(async () => message)
+  Object.assign(api, { sendText, getPeerDialogs, getMessages, editMessage })
+  api.call.mockImplementation(async () => ({ peer: { _: 'peerUser', userId: user.id }, users: [user], chats: [] }) as never)
+  api.getHistory.mockResolvedValue([message] as never)
+  const change = (key: string, id?: number, name = '@TestAlex') => changeChat(name, id ? 'edit' : 'send', id, 'تست',
+    (target, data, execute, original) => deliver(store, 'test', target, 'write', key, data, execute, [], original), { live, store })
+  try {
+    access().rules['user:33'] = 'read'
+    await expect(change('send-001')).rejects.toThrow(/permission/)
+    access().rules['user:33'] = 'write'
+    getPeerDialogs.mockResolvedValueOnce([])
+    await expect(change('send-001')).rejects.toThrow(/dialog/)
+    for (let i = 0; i < 2; i++) expect(await change('send-001')).toEqual({ peer: 'id:33', message_id: 51 })
+    expect(sendText).toHaveBeenCalledTimes(1)
+    expect(sendText).toHaveBeenCalledWith(peer.inputPeer, 'تست')
+    const page = await readChat('@testalex', true, 1, '', undefined, { live, store })
+    expect(page.messages).toMatchObject([{ id: 51, mine: true, text: 'تست' }])
+    getMessages.mockResolvedValueOnce([{ ...message, isOutgoing: false }])
+    await expect(change('edit-001', 51)).rejects.toThrow(/outgoing/)
+    getMessages.mockImplementationOnce(async () => {
+      access().rules['user:33'] = 'blocked'
+      return [message]
+    })
+    await expect(change('edit-001', 51)).rejects.toThrow(/permission/)
+    expect(editMessage).not.toHaveBeenCalled()
+    access().rules['user:33'] = 'write'
+    await change('edit-001', 51)
+    expect(editMessage).toHaveBeenCalledTimes(1)
+    sendText.mockRejectedValueOnce(Error('timeout'))
+    await expect(change('send-002')).rejects.toThrow(/timeout/)
+    await expect(change('send-002')).rejects.toThrow(/uncertain/)
+    expect(sendText).toHaveBeenCalledTimes(2)
+    Object.assign(api, { iterDialogs: async function* () {
+      yield { peer }
+      yield { peer: new User({ ...user, id: 34 } as never) }
+    } })
+    access().mode = 'on-demand'
+    await expect(change('send-003', undefined, 'Alex')).rejects.toThrow(/Ambiguous/)
+    user.id = 34
+    await expect(change('send-003')).rejects.toThrow(/ownership/)
+    expect(sendText).toHaveBeenCalledTimes(2)
+    expect(run.mock.calls).toEqual([[['devices']]])
+  } finally { await close() }
+})
+
+it('publishes a captioned photo through the live connection and rechecks rights after upload', async () => {
+  const { api, raw, config, live, run, close } = liveFixture()
+  config.channelId = raw.id
+  Object.assign(raw, { creator: true })
+  const channel = new background.BackgroundChannel(config, raw.username, live)
+  const dir = mkdtempSync(join(tmpdir(), 'atlas-photo-'))
+  const uploadFile = vi.fn(async () => ({ _: 'inputFile' }))
+  const sent = { id: 41, chat: new Chat(raw as never), date: new Date(), isScheduled: false }
+  const sendMedia = vi.fn(async () => sent)
+  const sendText = vi.fn(async () => sent)
+  Object.assign(api, { uploadFile, sendMedia, sendText })
+  try {
+    const post = await prepare(content.parse({ text: 'تست' }), dir)
+    expect(await channel.publish(post)).toMatchObject([{ id: 41, url: 'https://t.me/BookClub/41' }])
+    expect(sendText).toHaveBeenCalledTimes(1)
+    writeFileSync(join(dir, 'test.jpg'), Buffer.from('ffd8ff', 'hex'))
+    const photo = await prepare(content.parse({ files: ['test.jpg'], text: 'تست' }), dir)
+    background.validateBackground(photo, true)
+    expect(photo.preview.attachments[0].kind).toBe('photo')
+    await channel.publish(photo)
+    expect(sendMedia).toHaveBeenCalledWith(sent.chat.inputPeer, expect.objectContaining({ type: 'photo', caption: photo.text }), expect.anything())
+    uploadFile.mockImplementationOnce(async () => {
+      Object.assign(raw, { creator: false })
+      return { _: 'inputFile' }
+    })
+    await expect(channel.publish(photo)).rejects.toThrow(/access/)
+    expect(sendMedia).toHaveBeenCalledTimes(1)
+    expect(run.mock.calls).toEqual([[['devices']]])
+  } finally { await close(); rmSync(dir, { recursive: true, force: true }) }
+})
 
 it('reads 50 live channel messages in one request, groups albums and reuses only the connection and peer', async () => {
   const { api, rows, read, close, run } = liveFixture()

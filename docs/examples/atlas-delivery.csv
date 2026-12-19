@@ -1,0 +1,31 @@
+operation,task,before_ms,after_ms,outcome
+startup,MCP server,2918,3003,Fresh stdio process before the measured calls
+find_chats,Fresh username lookup,17517,648,One verified recipient
+change_chat_message,Send English,19937,661,Confirmed by reading back
+change_chat_message,Send Persian and emoji,13150,886,Confirmed by reading back
+change_chat_message,Send multiline text,13042,1141,Confirmed by reading back
+change_chat_message,Repeat first request ID,16953,889,Same receipt and no duplicate
+change_chat_message,Edit outgoing test,16467,740,Original tool returned an error despite applying the edit. Updated tool and readback agreed
+read_chat,After English message,2622,232,Verified
+read_chat,After Persian message,2748,524,Verified
+read_chat,After multiline message,3002,434,Verified
+read_chat,After editing,3730,170,Original needed a fresh process to confirm the edit
+get_channel_info,Managed channel check 1,3468,523,Read only
+get_channel_info,Managed channel check 2,2840,441,Read only
+get_channel_info,Managed channel check 3,3452,452,Read only
+prepare_post,Single PNG 1,31,15,Local preview changed from document to photo
+prepare_post,Single PNG 2,20,13,Local preview changed from document to photo
+prepare_post,Single PNG 3,12,6,Local preview changed from document to photo
+change_chat_message,First updated test outside matched run,,1607,Failure before a write was recorded. No message found. Same request ID succeeded on the repeat run
+change_chat_message,Separate diagnostic,,576,One verified test outside the matched run
+private_photo,Total with checks and upload,,21476,Direct Telegram client through Atlas and MTProxy. 728770 byte public PNG. No channel post
+private_photo,Resolve,,1130,Part of the private photo total
+private_photo,Upload,,19560,Part of the private photo total
+private_photo,Recheck,,333,Part of the private photo total
+private_photo,Send,,431,Part of the private photo total
+private_photo,Read back,,252,After delivery. Correct photo and caption
+upload_only,512 KiB chunks via upload connection,,30000,Timed out. No message sent
+upload_only,128 KiB chunks via main connection,,20000,Timed out. No message sent
+upload_only,32 KiB chunks via upload connection 1,,11315,No message sent
+upload_only,128 KiB chunks via upload connection,,9153,No message sent
+upload_only,32 KiB chunks via upload connection 2,,13721,No message sent
