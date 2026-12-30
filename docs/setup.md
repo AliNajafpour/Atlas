@@ -8,7 +8,7 @@ Use **Windows x64**, [Node.js 22.16 or newer](https://nodejs.org/en/download) an
 
 ## Install Atlas
 
-1. Get the Windows ZIP from [Atlas releases](https://github.com/AliNajafpour/Atlas/releases/latest). Extract it to a short path you plan to keep, such as `C:\Atlas`. Moving it later will break the path your client saves.
+1. Download [Atlas-Windows-x64.zip](https://github.com/AliNajafpour/Atlas/releases/latest/download/Atlas-Windows-x64.zip). Extract it to a short path you plan to keep, such as `C:\Atlas`. Moving it later will break the path your client saves.
 2. Open **Connect Atlas.cmd**. Enter the client name below. For a project client, paste the full path of the folder you open in that client.
 3. Restart your client, open the same project and review the Atlas MCP server before enabling it.
 
@@ -19,7 +19,7 @@ Use **Windows x64**, [Node.js 22.16 or newer](https://nodejs.org/en/download) an
 | Codex | `codex` | Project `.codex/config.toml` |
 | Cursor | `cursor` | Project `.cursor/mcp.json` |
 
-For a client that supports local Node.js MCP bundles, you can install the Windows `.mcpb` release instead of running the launcher. Use just one installation method.
+For a client that supports local Node.js MCP bundles, you can install the [Windows MCP bundle](https://github.com/AliNajafpour/Atlas/releases/latest/download/atlas-telegram-mcp-win32-x64.mcpb) instead of running the launcher. Use just one installation method. Both downloads are unsigned. To check your download, run `Get-FileHash .\Atlas-Windows-x64.zip` in PowerShell from the download folder, substituting the filename you downloaded. Compare the result with [SHA256SUMS](https://github.com/AliNajafpour/Atlas/releases/latest/download/SHA256SUMS).
 
 ## Link your personal account
 
@@ -31,7 +31,7 @@ On your phone, open **Telegram → Settings → Devices → Link Desktop Device*
 
 ## Check the connection
 
-A new profile has no allowed chats. Pick a group you belong to and replace *Book Club* with its exact name in both prompts.
+A new profile has no allowed chats. Both install methods use the same `personal` profile by default. If you already use Atlas, check your existing permissions before opening another client. Pick a group you belong to and replace *Book Club* with its exact name in both prompts.
 
 > Give Atlas read-only access to Book Club for 30 minutes.
 

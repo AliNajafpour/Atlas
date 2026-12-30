@@ -1,6 +1,6 @@
 ---
 layout: default
-title: Analyze Telegram channel views, reactions and paid Stars with Atlas
+title: Analyze Telegram channel views, reactions and paid Stars
 description: Ask Atlas for a Telegram channel report, check how it counts albums and missing metrics, and explore a public sample of 50 posts.
 ---
 

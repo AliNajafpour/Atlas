@@ -8,9 +8,9 @@ If you want to find a promise you made in an existing group, all three servers b
 
 ## Give an assistant 30 minutes in one chat
 
-[Atlas’s Windows setup](https://github.com/AliNajafpour/Atlas/blob/v0.7.0/README.md#quick-start) uses Windows x64, Node.js 22.16+ and a QR code. You can skip creating your own Telegram API ID and hash.
+[Atlas’s Windows setup](setup.html) uses Windows x64, Node.js 22.16+ and a QR code. You can skip creating your own Telegram API ID and hash. Choose a prebuilt ZIP or a local MCP bundle.
 
-A fresh personal profile starts with no chats allowed. Ask “Allow read access to Book Club for 30 minutes.” That grant excludes sending messages and downloading attachments. [Atlas checks when access expires](https://github.com/AliNajafpour/Atlas/blob/v0.7.0/src/chats.ts#L16-L47). Your assistant may still have earlier results. See [how to review or change permissions](telegram-permissions.html).
+A fresh personal profile starts with no chats allowed. Ask “Allow read access to Book Club for 30 minutes.” That grant excludes sending messages and downloading attachments. [Atlas checks when access expires](https://github.com/AliNajafpour/Atlas/blob/v0.8.0/src/chats.ts#L16-L47). Your assistant may still have earlier results. See [how to review or change permissions](telegram-permissions.html).
 
 ## Keep a set of chats or forum topics available
 
