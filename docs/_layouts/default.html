@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>{{ page.title | escape }} · Atlas</title>
+  <meta name="description" content="{{ page.description | escape }}">
+  <link rel="canonical" href="{{ page.url | absolute_url }}">
+  <link rel="stylesheet" href="{{ '/atlas.css' | relative_url }}">
+</head>
+<body>
+  <header>
+    <a class="brand" href="{{ '/' | relative_url }}">
+      <svg width="35" height="35" viewBox="0 0 36 36" aria-hidden="true">
+        <circle cx="18" cy="18" r="18" fill="#095ca7"/>
+        <path fill="white" d="M5 25 22 5l5 23-10-7z"/>
+        <path fill="#93dcff" d="m17 21 5-16-10 18z"/>
+      </svg>Atlas
+    </a>
+    <nav aria-label="Main">
+      <a href="{{ '/setup.html' | relative_url }}">Setup</a>
+      <a href="{{ '/compare-telegram-mcp.html' | relative_url }}">Compare</a>
+      <a href="https://github.com/AliNajafpour/Atlas">GitHub ↗</a>
+    </nav>
+  </header>
+  <main>
+    {% if page.url == '/' %}
+      {{ content }}
+    {% else %}
+      <article>
+        <a class="back" href="{{ '/#guides' | relative_url }}">← Atlas guides</a>
+        <h1>{{ page.title | escape }}</h1>
+        {{ content }}
+      </article>
+    {% endif %}
+  </main>
+  <footer>
+    <span>Atlas is independent of Telegram.</span>
+    <a href="https://github.com/AliNajafpour/Atlas/releases">Releases</a>
+    <a href="https://github.com/AliNajafpour/Atlas/blob/main/LICENSE">MIT license</a>
+  </footer>
+</body>
+</html>

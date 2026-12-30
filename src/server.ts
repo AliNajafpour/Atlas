@@ -58,7 +58,7 @@ export function createServer(username: string, context: (watch?: boolean) => Pro
   access: readonly Permission[] = ['read'], profile = 'personal', login?: ReturnType<typeof agentLogin>) {
   const allowed = (key: Permission) => access.includes(key)
   const limits = background ? ' Use @username for fast chat lookup and sends. Public channel reads include available live metrics. Linked discussions are unavailable. Immediate images post as photos. Scheduled images arrive as documents. Albums require immediate delivery. Scheduled files and HTML may be delayed by upload or connection time.' : ''
-  const server = new Server({ name: 'atlas', version: '0.7.0' }, {
+  const server = new Server({ name: 'atlas', title: 'Atlas · Telegram MCP Server', version: '0.8.0' }, {
     capabilities: { tools: {} },
     instructions: (username ? 'Managed channel tools are pinned to @' + username + '. ' : '') +
       (background ? 'Use chat tools only for chats the user explicitly names. Only change access, show activity or start sign-in if the user explicitly asks. Never expand access to fulfill a different task. Never request passwords, login tokens or proxy secrets in chat. ' : '') +

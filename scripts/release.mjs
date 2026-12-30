@@ -1,11 +1,13 @@
+import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
-const { version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+const { version } = pkg
 if (!/^\d+\.\d+\.\d+$/.test(version)) throw Error('Use a numeric version.')
 const files = [
   'README.md', 'LICENSE', '.gitignore', '.npmrc', 'Connect Atlas.cmd', 'package.json', 'package-lock.json', 'tsconfig.json',
@@ -35,6 +37,56 @@ for (const relative of files) {
 }
 const archive = name + (process.platform === 'win32' ? '.zip' : '.tar.gz')
 execFileSync('tar', [process.platform === 'win32' ? '-acf' : '-czf', archive, name], { cwd: stage, windowsHide: true })
-const hash = createHash('sha256').update(readFileSync(join(stage, archive))).digest('hex')
-writeFileSync(join(stage, 'SHA256SUMS'), hash + '  ' + archive + '\n')
-console.log(JSON.stringify({ stage, files: files.length, archive, hash }))
+const archives = [archive]
+const digest = file => createHash('sha256').update(readFileSync(join(stage, file))).digest('hex')
+if (process.argv.includes('--bundle')) {
+  if (process.platform !== 'win32' || process.arch !== 'x64') throw Error('Requires Windows x64.')
+  // Build only from staged files. Never package the developer's profile or .tools folder.
+  const cwd = join(stage, name)
+  const run = (...args) => execFileSync(process.execPath, args, { cwd, stdio: 'inherit', windowsHide: true })
+  run(join(root, 'node_modules/typescript/bin/tsc'), '-p', 'tsconfig.json')
+  run(process.env.npm_execpath, 'ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund')
+  run('scripts/install-tg.mjs')
+  const title = 'Atlas · Telegram MCP Server'
+  const manifest = {
+    manifest_version: '0.3', name: pkg.name, display_name: title, version,
+    description: pkg.description, author: { name: 'AliNajafpour' }, license: pkg.license,
+    homepage: pkg.homepage, repository: { type: 'git', url: pkg.repository },
+    compatibility: { platforms: ['win32'], runtimes: pkg.engines },
+    server: { type: 'node', entry_point: 'dist/cli.js',
+      mcp_config: { command: 'node', args: ['${__dirname}/dist/cli.js', 'serve', 'personal'] } },
+  }
+  writeFileSync(join(cwd, 'manifest.json'), JSON.stringify(manifest, null, 2))
+  const zip = 'Atlas-Windows-x64.zip'
+  const bundle = pkg.name + '-win32-x64.mcpb'
+  execFileSync('tar', ['-acf', join(stage, zip), 'manifest.json', 'package.json', 'LICENSE', 'Connect Atlas.cmd',
+    'dist', 'node_modules', '.tools/tg.exe', '.tools/LICENSE'], { cwd, windowsHide: true })
+  copyFileSync(join(stage, zip), join(stage, bundle))
+  archives.push(zip, bundle)
+
+  const check = mkdtempSync(join(stage, 'check-'))
+  execFileSync('tar', ['-xf', join(stage, bundle)], { cwd: check, windowsHide: true })
+  const { checkBinary } = await import(pathToFileURL(join(check, 'dist/gotd.js')))
+  checkBinary()
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js')
+  const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js')
+  const client = new Client({ name: 'bundle-check', version })
+  const config = manifest.server.mcp_config
+  await client.connect(new StdioClientTransport({ command: config.command, cwd: check,
+    args: config.args.map(arg => arg.replace('${__dirname}', check)),
+    env: { ...process.env, APPDATA: check, LOCALAPPDATA: check } }))
+  try {
+    assert.equal(client.getServerVersion().version, version)
+    assert.ok((await client.listTools()).tools.some(t => t.name === 'connect_telegram'))
+  } finally { await client.close() }
+  const server = {
+    $schema: 'https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json',
+    name: 'io.github.AliNajafpour/atlas-telegram-mcp', title, version,
+    description: pkg.description, websiteUrl: pkg.homepage, repository: { url: pkg.repository, source: 'github' },
+    packages: [{ registryType: 'mcpb', identifier: pkg.repository + '/releases/download/v' + version + '/' + bundle,
+      fileSha256: digest(bundle), transport: { type: 'stdio' } }],
+  }
+  writeFileSync(join(stage, 'server.json'), JSON.stringify(server, null, 2) + '\n')
+}
+writeFileSync(join(stage, 'SHA256SUMS'), archives.map(file => digest(file) + '  ' + file + '\n').join(''))
+console.log(JSON.stringify({ stage, files: files.length, archive, hash: digest(archive) }))

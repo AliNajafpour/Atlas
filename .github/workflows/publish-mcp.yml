@@ -1,0 +1,29 @@
+name: Publish Atlas to the MCP Registry
+on: workflow_dispatch
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify the published Windows bundle
+        run: |
+          asset=$(jq -r '.packages[0].identifier' server.json)
+          hash=$(jq -r '.packages[0].fileSha256' server.json)
+          curl -fsSL --retry 3 "$asset" -o atlas.mcpb
+          echo "$hash  atlas.mcpb" | sha256sum -c -
+      - name: Publish with GitHub OIDC
+        run: |
+          curl -fsSL --retry 3 https://github.com/modelcontextprotocol/registry/releases/download/v1.8.62/mcp-publisher_linux_amd64.tar.gz -o publisher.tar.gz
+          echo "5cde7ce9e8a4e5e0829d654ad51a93daf745346d359f3f14631ff8a6611e1420  publisher.tar.gz" | sha256sum -c -
+          tar xzf publisher.tar.gz mcp-publisher
+          ./mcp-publisher validate server.json --offline
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish

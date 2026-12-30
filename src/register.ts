@@ -1,9 +1,13 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, constants } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, constants, statSync } from 'node:fs'
+import { dirname, isAbsolute, join } from 'node:path'
 import { homedir } from 'node:os'
 import { AtlasError } from './policy.js'
 
 export function register(target: string, profile: string, entry: string, project = process.cwd()) {
+  project = project.replace(/^"(.*)"$/, '$1')
+  if (target !== 'claude' && (!isAbsolute(project) || !statSync(project, { throwIfNoEntry: false })?.isDirectory())) {
+    throw new AtlasError('Choose an existing project folder using its full path.')
+  }
   const name = 'atlas_' + profile
   const config = { command: process.execPath, args: [entry, 'serve', profile] }
   const locations = new Map([

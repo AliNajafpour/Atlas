@@ -1,8 +1,8 @@
-# Atlas · Telegram for your AI assistant
+# Atlas · Telegram MCP server for Windows
 
-Find a promise you made in a group, catch up on a week of messages, pull out a PDF, or send a reply without opening Telegram Desktop. Atlas connects an MCP client such as Codex, Claude or Cursor to **your Telegram account**. You can start with one personal chat. You don't need a channel, a bot, or admin rights.
+Atlas connects **Claude Desktop, Claude Code, Codex and Cursor** to your personal Telegram account through a local MCP server. Sign in by QR, choose one chat and give your assistant 30 minutes to find a message. You can also allow file downloads or replies, analyze channels you follow and publish to a channel you manage.
 
-[Download Atlas](https://github.com/AliNajafpour/Atlas/releases/latest) · [Quick start](#quick-start) · [Development](#development) · [Public example](#public-example)
+[Download Atlas](https://github.com/AliNajafpour/Atlas/releases/latest) · [Quick start](#quick-start) · [Setup guides](https://alinajafpour.github.io/Atlas/) · [Chat permissions](https://alinajafpour.github.io/Atlas/telegram-permissions.html) · [Public example](#public-example)
 
 > **“What did I promise to bring to the trip?”**
 >
@@ -24,9 +24,9 @@ Immediate channel posts now display a single image as a photo. Upload speed stil
 
 ## Quick start
 
-Use **Windows x64** and **Node.js 22.16+** with npm for personal chats and groups. The Windows setup uses [gotd CLI](https://github.com/gotd/cli), so you can sign in without your own Telegram API ID or hash.
+Use **Windows x64** and **[Node.js 22.16+](https://nodejs.org/en/download)**. The prebuilt ZIP includes [gotd CLI](https://github.com/gotd/cli). You can connect without a bot, channel, admin rights or your own Telegram API ID and hash.
 
-1. Extract the [release ZIP](https://github.com/AliNajafpour/Atlas/releases/latest) into a folder you plan to keep. Open **Connect Atlas.cmd** and choose your client. If it's already registered, press Enter.
+1. Extract [Atlas-Windows-x64.zip](https://github.com/AliNajafpour/Atlas/releases/latest) into a short path you plan to keep, such as `C:\Atlas`. Open **Connect Atlas.cmd**, choose your client and enter your project folder if prompted. For a client supporting Node.js MCP bundles, you can install the release’s `.mcpb` file instead.
 2. Restart the MCP client and say **“Connect Telegram with Atlas.”** Leave the channel field empty for personal use.
 3. Choose **No proxy** for a direct connection or paste your MTProxy link into the local connection window. Scan the QR in **Telegram → Settings → Devices → Link Desktop Device**. Enter a two-step password only in the local password field.
 4. Start with **“Allow read access to Book Club for 30 minutes.”** Then try **“What were my last five messages in Book Club?”**
@@ -37,17 +37,17 @@ Use **Windows x64** and **Node.js 22.16+** with npm for personal chats and group
 | **3. Enter a password if required** | **4. Choose your first chat** |
 | ![Local Telegram two-step verification field](docs/images/03-verification.png) | ![Connected profile with zero chats allowed](docs/images/04-connected.png) |
 
-These screenshots use sample data. Use the fresh QR in your own agent. Keep login codes, QR images, passwords and proxy links private.
+These screenshots use sample data. Use the fresh QR in your own agent. Keep login codes, QR images, passwords and proxy links private. Your MCP client may send retrieved messages to its AI provider. Review requests to change chat access.
 
 ### Install from a terminal
 
-From the extracted folder, run the following command in place of the launcher.
+From the extracted prebuilt ZIP, register a project using its full path.
 
-```sh
-npm run onboard -- personal codex
+```powershell
+node dist/cli.js register personal codex "C:\Projects\My project"
 ```
 
-Replace `codex` with `cursor`, `claude-code` or `claude` as needed. Both paths build Atlas, install the checksum-pinned gotd executable and register the client. For another project, append its absolute path. Restart your client after registration.
+Replace `codex` with `cursor` or `claude-code` as needed. For Claude Desktop use `node dist/cli.js register personal claude`. From a source checkout, use `npm run onboard -- personal codex` with an optional absolute project path to install dependencies, build and register. Restart your client after registration.
 
 <details>
 <summary>Client files and manual registration</summary>
@@ -60,7 +60,7 @@ To register manually, use the absolute Node executable with arguments `["/absolu
 
 ## Development
 
-`npm test` runs offline tests with simulated Telegram writes. `node scripts/smoke.mjs work` checks a live profile and refreshes the local archive for a managed channel. `npm run release` builds a source package from an explicit file list.
+`npm test` runs offline tests with simulated Telegram writes. `node scripts/smoke.mjs work` checks a live profile and refreshes the local archive for a managed channel. `npm run release` builds a source package from an explicit file list. On Windows x64, `npm run release -- --bundle` also builds and checks the prebuilt ZIP and MCP bundle and writes their registry metadata to the staging folder.
 
 ## Public example
 

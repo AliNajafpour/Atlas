@@ -1,6 +1,6 @@
 {
   "name": "atlas-telegram-mcp",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -36,6 +36,9 @@
     "typescript": "^5.9.3",
     "vitest": "^4.0.0"
   },
-  "description": "Local Telegram MCP for personal messages, group chats, files, analysis and channel publishing",
+  "description": "Local Telegram MCP server for Windows x64 with QR login, timed chat access and channel analytics",
+  "repository": "https://github.com/AliNajafpour/Atlas",
+  "homepage": "https://alinajafpour.github.io/Atlas/",
+  "keywords": ["telegram-mcp", "mcp-server", "telegram", "claude-code", "codex", "cursor", "mtproto"],
   "license": "MIT"
 }

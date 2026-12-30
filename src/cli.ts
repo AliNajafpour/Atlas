@@ -55,7 +55,10 @@ async function main() {
     const rl = createInterface({ input: process.stdin, output: process.stdout })
     try {
       const target = (await rl.question('Choose codex, cursor, claude or claude-code. Press Enter if already registered. ')).trim()
-      if (target) console.log(register(target, alias, fileURLToPath(import.meta.url)))
+      if (target) {
+        const project = target === 'claude' ? '' : (await rl.question('Full path to your project folder (Enter for the Atlas folder): ')).trim()
+        console.log(register(target, alias, fileURLToPath(import.meta.url), project || undefined))
+      }
       console.log('Restart your MCP client and ask it to connect Telegram with Atlas.')
     } finally { rl.close() }
     return

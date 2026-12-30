@@ -1,0 +1,22 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.AliNajafpour/atlas-telegram-mcp",
+  "title": "Atlas · Telegram MCP Server",
+  "version": "0.8.0",
+  "description": "Local Telegram MCP server for Windows x64 with QR login, timed chat access and channel analytics",
+  "websiteUrl": "https://alinajafpour.github.io/Atlas/",
+  "repository": {
+    "url": "https://github.com/AliNajafpour/Atlas",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/AliNajafpour/Atlas/releases/download/v0.8.0/atlas-telegram-mcp-win32-x64.mcpb",
+      "fileSha256": "ee950f3f0cd886d6071040bc0d2f876f4029ef92a77d462e5d6da60f799dbf41",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}
