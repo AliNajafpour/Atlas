@@ -1,11 +1,12 @@
 import { randomBytes } from 'node:crypto'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { formattedText, type Content, type Prepared } from './content.js'
 import { checkBinary, checkCache, savedLogin, workspace, type LoginPrompt, type Run } from './gotd.js'
 import { AtlasError, checkChannel, connectionName, scheduleTime } from './policy.js'
 import type { LiveReader } from './live.js'
+import { checkDownload, mediaBatch, type Quality } from './media.js'
 import { editPost, publishPost, type Post } from './telegram.js'
 import { askProxy } from './setup.js'
 import { dataDir, loadEncrypted, saveEncrypted } from './vault.js'
@@ -131,14 +132,8 @@ export function postArgs(peer: string, post: Prepared, paths: string[]) {
   return ['send', '--peer', peer, ...html, ...delay, '--', text]
 }
 
-export async function downloadFile(run: Run, peer: string, id: number, dir: string) {
-  const path = join(dir, 'download.bin')
-  const data = await run(['download', peer, String(id), '--out', path])
-  z.object({ path: z.literal(path), size: positive.max(50 * 1024 * 1024) }).parse(data)
-  return readFileSync(path)
-}
-
 export class BackgroundChannel {
+  get accountId() { return this.config.accountId }
   constructor(private config: BackgroundProfile, private username: string, readonly live?: LiveReader) {}
 
   private async verified<T>(action: (run: Run, peer: string, dir: string, info: Awaited<ReturnType<typeof verifyBackground>>) => Promise<T>) {
@@ -163,8 +158,8 @@ export class BackgroundChannel {
     }
     return { id: dialog.id, username: this.username, administrator: true, subscribers, mode: 'gotd', via, watch: this.watchState }
   }
-  private async target() {
-    const target = await this.live!.resolve(this.username, true)
+  private async target(refresh = true, signal?: AbortSignal) {
+    const target = await this.live!.resolve(this.username, true, refresh, signal)
     if (!target || target.dialog.id !== this.config.channelId) throw new AtlasError('Managed channel unavailable.')
     return target
   }
@@ -245,10 +240,19 @@ export class BackgroundChannel {
     })
   }
 
-  download(id: number) {
-    return this.verified(async (run, peer, dir) => {
-      return downloadFile(run, peer, id, dir)
-    })
+  async media(ids: number[], quality: Quality, signal: AbortSignal) {
+    const live = this.live
+    if (!live) throw new AtlasError('Downloads require the MCP server.')
+    // Only reuse the peer address. Each message includes fresh channel identity and rights.
+    const { channel, dialog } = await this.target(false, signal)
+    const check = () => {
+      checkDownload(this.username, 'background')
+      live.checkConnection()
+    }
+    return mediaBatch(await live.connect(signal), channel.inputPeer, ids, quality,
+      { accountId: this.config.accountId, chat: dialog.key, check },
+      chat => chat.type === 'chat' && chat.chatType === 'channel' && chat.isMember && (chat.isCreator || chat.isAdmin) &&
+        chat.username?.toLowerCase() === this.username.toLowerCase())
   }
 
   async queue() {

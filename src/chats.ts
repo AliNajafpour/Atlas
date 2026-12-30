@@ -1,12 +1,13 @@
 import { createHash } from 'node:crypto'
 import type { Message, Peer as TelegramPeer } from '@mtcute/node'
 import { dialogOf, type LiveReader } from './live.js'
+import { mediaBatch, type Quality } from './media.js'
 import { groupPosts, summarizePosts } from './reports.js'
 import type { Store } from './store.js'
 import { z } from 'zod'
 import { AtlasError } from './policy.js'
 import { checkCache, restorePeers, snapshotPeers, workspace, type Run } from './gotd.js'
-import { downloadFile, loadBackground, verifyAccount } from './background.js'
+import { loadBackground, verifyAccount } from './background.js'
 import { loadEncrypted, saveEncrypted } from './vault.js'
 
 const peer = z.object({ type: z.enum(['user', 'chat', 'channel']), id: z.int().positive(), name: z.string().default(''), username: z.string().optional() })
@@ -103,7 +104,7 @@ export function messages(data: unknown, dialog: Peer, account: number) {
   })).sort((a,b) => b.id - a.id)
 }
 
-type Lookup = { store: Store, refresh?: boolean, live?: LiveReader }
+type Lookup = { store: Store, refresh?: boolean, live?: LiveReader, signal?: AbortSignal }
 type Index = { scope: string, items: Dialog[], peers: string, limited: boolean, indexedAt: string }
 const indexKey = 'chat-index'
 
@@ -158,7 +159,7 @@ async function directDialog(name: string, lookup?: Lookup) {
   if (access.mode === 'selected' && !Object.keys(access.rules).some(k => level(access, k) !== 'blocked')) {
     throw new AtlasError('No chat access. Ask the user in chat which access to grant.')
   }
-  const target = await lookup.live.lookup(name.slice(1), false, lookup.refresh)
+  const target = await lookup.live.lookup(name.slice(1), false, lookup.refresh, lookup.signal)
   if (target) {
     const prior = lookup.store.get<Index>(indexKey)
     if (prior && matches(prior.items, name, true).some(p => p.key !== target.dialog.key)) {
@@ -202,14 +203,13 @@ export async function requestAccess(input: { mode?: Access['mode'], chat?: strin
   })
 }
 
-async function withDialog<T>(name: string, operation: 'read' | 'media' | 'write',
+async function withDialog<T>(name: string, operation: 'read' | 'write',
   fn: (dialog: Dialog, run: Run, dir: string, accountId: number) => Promise<T>, lookup?: Lookup) {
   return dialogs(false, async (items, run, dir, accountId, meta) => {
     const target = resolveChat(items, name)
     const check = () => {
       const current = level(policy(accountId), target.key)
-      if (current === 'blocked' || (operation === 'media' && current === 'read') ||
-          (operation === 'write' && current !== 'write')) throw new AtlasError('Chat permission denied.')
+      if (current === 'blocked' || operation === 'write' && current !== 'write') throw new AtlasError('Chat permission denied.')
       checkCache(dir, target.id, target.type)
     }
     if (operation === 'write') check()
@@ -303,25 +303,22 @@ export async function readChat(name: string, mine = false, count = 5, query = ''
   }, lookup)
 }
 
-export async function chatAttachment(name: string, id: number) {
-  return withDialog(name, 'media', async (dialog, run, dir, account) => {
-    const address = 'id:' + dialog.id
-    const batch = messages(await run(['context', address, String(id), '--radius', '2']), dialog, account)
-    if (!batch.some(m => m.id === id && m.media)) throw new AtlasError('No attachment in this chat at that ID.')
-    return { chat: dialog.key, bytes: await downloadFile(run, address, id, dir) }
-  })
-}
-
-async function writeTarget(name: string, live: LiveReader, store: Store) {
-  const direct = await directDialog(name, { live, store, refresh: true })
+async function liveTarget(name: string, live: LiveReader, store: Store, operation: 'media' | 'write', signal?: AbortSignal) {
+  const direct = await directDialog(name, { live, store, refresh: operation === 'write', signal })
   if (direct) return { dialog: direct.dialog, peer: 'channel' in direct ? direct.channel : direct.peer }
   if (name.startsWith('@')) throw new AtlasError('No matching dialog.')
-  const client = await live.connect()
+  const client = await live.connect(signal)
   const { accountId, channelId } = live.checkConnection()
   const access = policy(accountId)
-  if (access.mode === 'selected' && !Object.keys(access.rules).some(k => level(access, k) === 'write')) {
+  const keys = Object.keys(access.rules).filter(k => k !== 'channel:' + channelId && level(access, k) !== 'blocked')
+  if (access.mode === 'selected' && !keys.some(k => level(access, k) === 'write' || level(access, k) === operation)) {
     throw new AtlasError('Chat permission denied.')
   }
+  const cached = live.mediaPeer
+  // Reuse a display name only if a second permitted peer cannot have the same name.
+  const only = access.mode === 'selected' && keys.length === 1 ? keys[0] : undefined
+  if (operation === 'media' && cached && cached.until > Date.now() &&
+      (cached.dialog.key === name || cached.name === name && cached.dialog.key === only)) return cached
   const found = new Map<string, { dialog: Dialog, peer: TelegramPeer }>()
   // Check both folders for duplicate display names. Never pick the first match.
   const exactKey = chatKey.safeParse(name).success
@@ -329,11 +326,24 @@ async function writeTarget(name: string, live: LiveReader, store: Store) {
     const dialog = dialogOf(peer)
     if (dialog.key !== 'channel:' + channelId && level(access, dialog.key) !== 'blocked' && matches([dialog], name, true).length) {
       found.set(dialog.key, { dialog, peer })
-      if (exactKey || found.size > 1) break
+      if (exactKey || found.size > 1 || only) break
     }
   }
   const match = resolveChat([...found.values()].map(item => item.dialog), name)
-  return found.get(match.key)!
+  const target = found.get(match.key)!
+  if (operation === 'media') live.mediaPeer = { ...target, name, until: Date.now() + 300_000 }
+  return target
+}
+
+export async function chatMedia(name: string, ids: number[], quality: Quality, live: LiveReader, store: Store, signal: AbortSignal) {
+  const { dialog, peer } = await liveTarget(name, live, store, 'media', signal)
+  const client = await live.connect(signal)
+  const check = () => live.checkDialog(dialog, 'media')
+  return mediaBatch(client, peer.inputPeer, ids, quality, { accountId: check(), chat: dialog.key, check }, chat => {
+    if ((chat.type === 'user' ? !chat.isDeleted : chat.isMember) && matches([dialogOf(chat)], name, true).length) return true
+    live.mediaPeer = undefined
+    return false
+  })
 }
 
 export async function changeChat(name: string, action: 'send' | 'edit' | 'delete', id: number | undefined, text: string | undefined,
@@ -343,20 +353,20 @@ export async function changeChat(name: string, action: 'send' | 'edit' | 'delete
   const data = { id, text, deleteForEveryone: action === 'delete' }
   if (lookup?.live) {
     const { live, store } = lookup
-    const { dialog, peer } = await writeTarget(name, live, store)
+    const { dialog, peer } = await liveTarget(name, live, store, 'write')
     const client = await live.connect()
-    const account = live.checkDialog(dialog, true)
+    const account = live.checkDialog(dialog, 'write')
     const address = peer.inputPeer
     const original = async () => {
-      live.checkDialog(dialog, true)
+      live.checkDialog(dialog, 'write')
       const [m] = await client.getMessages(address, id!)
-      live.checkDialog(dialog, true)
+      live.checkDialog(dialog, 'write')
       if (!m || m.id !== id || m.chat.id !== peer.id || m.isService || !outgoing(m, account)) {
         throw new AtlasError('Only an outgoing message in this chat can be changed.')
       }
     }
     return deliver(dialog, data, async () => {
-      live.checkDialog(dialog, true)
+      live.checkDialog(dialog, 'write')
       if (action === 'delete') {
         await client.deleteMessagesById(address, [id!], { revoke: true })
         return { count: 1 }

@@ -358,6 +358,7 @@ function liveFixture() {
       ] } }
   })
   const api = {
+    withParams: vi.fn().mockReturnThis(),
     importSession: vi.fn(), connect: vi.fn(), destroy: vi.fn(), onConnectionState: { add: vi.fn() },
     getMe: vi.fn(async () => me), getHistory: vi.fn(async () => rows),
     call: vi.fn(async (request: { _: string }) => {
@@ -460,6 +461,28 @@ it('publishes a captioned photo through the live connection and rechecks rights 
   } finally { await close(); rmSync(dir, { recursive: true, force: true }) }
 })
 
+it('reuses a managed address for downloads and verifies fresh rights even when a peer is cached', async () => {
+  const { api, raw, config, live, close } = liveFixture()
+  config.channelId = raw.id
+  Object.assign(raw, { creator: true })
+  vi.mocked(vault.loadEncrypted).mockReturnValue({ mode: 'background', username: raw.username, permissions: ['read', 'download'] })
+  const channel = new background.BackgroundChannel(config, raw.username, live)
+  let creator = true
+  const getMessages = vi.fn(async () => [{ id: 9, chat: new Chat({ ...raw, creator } as never) }])
+  Object.assign(api, { getMessages })
+  const read = async () => (await channel.media([9], 'original', new AbortController().signal)).items.get(9)
+  try {
+    await channel.authorize()
+    expect(await read()).toMatchObject({ message: expect.stringContaining('No downloadable') })
+    creator = false
+    expect(await read()).toMatchObject({ message: expect.stringContaining('origin') })
+    expect(getMessages).toHaveBeenCalledTimes(2)
+    expect(api.call).toHaveBeenCalledOnce()
+    await channel.authorize()
+    expect(api.call).toHaveBeenCalledTimes(2)
+  } finally { await close() }
+})
+
 it('reads 50 live channel messages in one request, groups albums and reuses only the connection and peer', async () => {
   const { api, rows, read, close, run } = liveFixture()
   try {
@@ -518,4 +541,100 @@ it('rejects reassigned handles, revoked or expired access, changed profiles and 
     vi.mocked(background.loadBackground).mockReturnValue({ ...config, session: 'changed' })
     await expect(read()).rejects.toThrow(/Connection changed/)
   } finally { await close() }
+})
+
+it('downloads a named chat in one lookup, verifies each origin and checks access even on cache hits', async () => {
+  const { Photo, Long, Voice, Audio, Video, Document } = await import('@mtcute/node')
+  const { api, raw, config, live, store, access, run, close } = liveFixture()
+  const peer = new Chat(raw as never)
+  const other = new Chat({ ...raw, id: 66 } as never)
+  const photo = (id: number) => new Photo({
+    _: 'photo', id: Long.fromNumber(id), accessHash: Long.ONE, fileReference: new Uint8Array(), dcId: 2, date: 0,
+    sizes: [
+      { _: 'photoSize', type: 's', w: 90, h: 90, size: 6 },
+      { _: 'photoSize', type: 'm', w: 320, h: 320, size: 8 },
+      { _: 'photoSizeProgressive', type: 'y', w: 1280, h: 1280, sizes: [9, 10] },
+    ],
+  })
+  const doc = (id: number, mimeType: string, fileName = 'sample') => ({
+    _: 'document' as const, id: Long.fromNumber(id), accessHash: Long.ONE, fileReference: new Uint8Array(),
+    dcId: 2, date: 0, mimeType, size: 10, attributes: [{ _: 'documentAttributeFilename' as const, fileName }],
+  })
+  const audio = { _: 'documentAttributeAudio' as const, duration: 1 }
+  const attachments = [
+    new Voice(doc(5, 'audio/ogg'), { ...audio, voice: true }), new Audio(doc(6, 'audio/mpeg'), audio),
+    new Document(doc(7, 'application/pdf', 'invoice.pdf')),
+    new Video(doc(8, 'video/mp4'), { _: 'documentAttributeVideo', w: 16, h: 16, duration: 1 }),
+    new Document(doc(9, 'application/zip', '../unsafe.exe')),
+  ]
+  let current = photo(101)
+  const iterDialogs = vi.fn(async function* () { yield { peer } })
+  const getMessages = vi.fn(async (_: unknown, ids: number[]) => ids.map(id => id === 2 ? null : {
+    id, chat: id === 3 ? other : peer, date: new Date('2026-12-01T02:30:00Z'),
+    media: id === 1 ? current : attachments[id - 5] ?? photo(100 + id),
+  }))
+  Object.assign(api, { getMessages, iterDialogs, getPrimaryDcId: async () => 2 })
+  const transfer = vi.fn((size: string) => Buffer.from('ffd8ff00010203040506', 'hex').subarray(0, size === 's' ? 6 : size === 'm' ? 8 : 10))
+  const rpc = api.call.getMockImplementation()!
+  api.call.mockImplementation(async request => request._ === 'upload.getFile'
+    ? { _: 'upload.file', bytes: transfer((request as any).location.thumbSize) } as never : rpc(request))
+  const mediaRoot = mkdtempSync(join(tmpdir(), 'atlas-media-'))
+  const channel = new background.BackgroundChannel(config, '', live)
+  const server = createServer('', async () => ({ store, channel, mediaRoot }), true)
+  const client = new Client({ name: 'test', version: '1' })
+  const [a, b] = InMemoryTransport.createLinkedPair()
+  const call = async (args: object, name = 'download_chat_media') => {
+    const result = await client.callTool({ name, arguments: { chat: group.name, ...args } })
+    const text = (result.content as { text: string }[])[0]!.text
+    if (result.isError) throw Error(text)
+    return JSON.parse(text)
+  }
+  try {
+    await server.connect(a)
+    await client.connect(b)
+    access().rules[group.key] = 'media'
+    const ids = [4, 3, 2, 1]
+    const { items, quality } = await call({ ids: [...ids, 4] }, 'download_chat_media_batch')
+    expect(quality).toBe('original')
+    expect(iterDialogs).toHaveBeenCalledOnce()
+    expect(getMessages).toHaveBeenCalledOnce()
+    expect(getMessages).toHaveBeenCalledWith(peer.inputPeer, ids)
+    expect(items).toMatchObject([{ id: 4, status: 'completed' }, { id: 3, status: 'failed' },
+      { id: 2, status: 'failed' }, { id: 1, status: 'completed' }])
+    expect(items[3]).toMatchObject({ size: 10, mimeType: 'image/jpeg', date: '2026-12-01T06:00:00+03:30' })
+    expect(items[3].path).toBe(join(mediaRoot, items[3].file))
+    expect(readFileSync(items[3].path)).toHaveLength(10)
+    expect(await call({ id: 1 })).toMatchObject({ status: 'cached', path: items[3].path })
+    expect(transfer).toHaveBeenCalledTimes(2)
+    current = photo(201)
+    const [edited, same] = await Promise.all([call({ id: 1 }), call({ id: 1 })])
+    expect(edited.path).not.toBe(items[3].path)
+    expect(same.path).toBe(edited.path)
+    expect(transfer).toHaveBeenCalledTimes(3)
+    expect(await call({ id: 1, quality: 'thumbnail' })).toMatchObject({ size: 6 })
+    expect(await call({ id: 1, quality: 'preview' })).toMatchObject({ size: 8 })
+    const docs = await call({ ids: [5, 6, 7, 8, 9] }, 'download_chat_media_batch')
+    expect(docs.items.map((m: { file: string }) => m.file.split('.').at(-1))).toEqual(['ogg', 'mp3', 'pdf', 'mp4', 'zip'])
+    expect(docs.items[2].originalName).toBe('invoice.pdf')
+    expect(docs.items[4].file).not.toContain('unsafe')
+    access().rules[group.key] = 'read'
+    await expect(call({ id: 1 })).rejects.toThrow(/permission|access/i)
+    access().rules[group.key] = 'media'
+    const lookup = getMessages.getMockImplementation()!
+    getMessages.mockImplementationOnce(async (peer, ids) => {
+      access().rules[group.key] = 'blocked'
+      return lookup(peer, ids)
+    })
+    await expect(call({ id: 1 })).rejects.toThrow(/permission|access/i)
+    expect(transfer).toHaveBeenCalledTimes(10)
+    expect(api.call.mock.calls.filter(([r]) => r._ === 'upload.getFile').every(([r]) => 'limit' in r && r.limit === 16384)).toBe(true)
+    access().rules[group.key] = 'media'
+    const hundred = Array.from({ length: 100 }, (_, i) => i + 10)
+    getMessages.mockClear()
+    expect(await call({ ids: hundred }, 'download_chat_media_batch')).toMatchObject({ status: 'completed', percent: 100 })
+    expect(getMessages).toHaveBeenCalledOnce()
+    expect(transfer).toHaveBeenCalledTimes(110)
+    await expect(call({ ids: [...hundred, 110] }, 'download_chat_media_batch')).rejects.toThrow(/Invalid arguments/)
+    expect(run.mock.calls).toEqual([[['devices']]])
+  } finally { await client.close(); await close(); rmSync(mediaRoot, { recursive: true, force: true }) }
 })

@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { loadBackground, type BackgroundProfile } from './background.js'
 import { level, policy, type Dialog } from './chats.js'
 import { workspace } from './gotd.js'
+import { downloadParams } from './media.js'
 import { AtlasError } from './policy.js'
 import type { Store } from './store.js'
 import { groupPosts } from './reports.js'
@@ -29,6 +30,7 @@ export class LiveReader {
   private verified = false
   private closed = false
   private peers = new Map<string, { target: Target | Conversation, until: number }>()
+  mediaPeer?: Conversation & { name: string, until: number }
 
   constructor(private config: BackgroundProfile, private store: Store) {}
 
@@ -47,13 +49,14 @@ export class LiveReader {
     client.onConnectionState.add(state => {
       if (state === 'offline' || state === 'connecting') {
         this.verified = false
+        this.mediaPeer = undefined
         for (const peer of this.peers.values()) peer.until = 0
       }
     })
     try {
       await client.importSession({ authKey, primaryDcs: { main: dc, media: dc } })
       await client.connect()
-      await this.verify(client, accountId)
+      await this.verify(client.withParams({ timeout: 30_000, maxRetryCount: 0 }), accountId)
       this.store.set(key, apiId, null)
       return client
     } catch (error) {
@@ -68,16 +71,20 @@ export class LiveReader {
     this.verified = true
   }
 
-  async connect() {
+  async connect(signal?: AbortSignal) {
+    signal?.throwIfAborted()
     if (this.closed) throw new AtlasError('Reader closed.')
     this.connection ??= this.open().catch(error => { this.connection = undefined; throw error })
-    const client = await this.connection
+    const raw = await this.connection
+    signal?.throwIfAborted()
+    const client = signal ? raw.withParams(downloadParams(signal)) : raw
     if (!this.verified) await this.verify(client, this.config.accountId)
     return client
   }
 
   async close() {
     this.closed = true
+    this.mediaPeer = undefined
     this.peers.clear()
     const client = await this.connection?.catch(() => undefined)
     await client?.destroy()
@@ -86,19 +93,22 @@ export class LiveReader {
   checkConnection() {
     const current = loadBackground()
     const { accountId, channelId, session, proxyLink } = this.config
-    if (this.closed || !this.verified || current.accountId !== accountId || current.session !== session ||
+    if (this.closed || current.accountId !== accountId || current.session !== session ||
         current.proxyLink !== proxyLink || current.channelId !== channelId || current.storageKey !== this.config.storageKey ||
         current.username !== this.config.username) {
       void this.close().catch(() => {})
       throw new AtlasError('Connection changed. Refresh Atlas before continuing.')
     }
+    // A network interruption requires fresh verification on connect(), not permanent session closure.
+    if (!this.verified) throw Object.assign(new AtlasError('Connection interrupted.'), { code: 'ECONNRESET' })
     return current
   }
 
-  checkDialog(dialog: Dialog, write = false) {
+  checkDialog(dialog: Dialog, operation: 'read' | 'media' | 'write' = 'read') {
     const { accountId, channelId } = this.checkConnection()
     const access = level(policy(accountId), dialog.key)
-    if (dialog.key === 'channel:' + channelId || access === 'blocked' || write && access !== 'write') {
+    if (dialog.key === 'channel:' + channelId || access === 'blocked' ||
+        operation === 'media' && access === 'read' || operation === 'write' && access !== 'write') {
       throw new AtlasError('Chat permission denied.')
     }
     return accountId
@@ -117,19 +127,19 @@ export class LiveReader {
     }
   }
 
-  async resolve(username: string, managed = false, refresh = false): Promise<Target | undefined> {
-    const target = await this.lookup(username, managed, refresh)
+  async resolve(username: string, managed = false, refresh = managed, signal?: AbortSignal): Promise<Target | undefined> {
+    const target = await this.lookup(username, managed, refresh, signal)
     if (target && 'channel' in target) return target
   }
 
-  async lookup(username: string, managed = false, refresh = false): Promise<Target | Conversation | undefined> {
+  async lookup(username: string, managed = false, refresh = managed, signal?: AbortSignal): Promise<Target | Conversation | undefined> {
     const name = username.toLowerCase()
-    const client = await this.connect()
+    const client = await this.connect(signal)
     this.checkConnection()
     const cached = this.peers.get(name)
-    if (!managed && !refresh && cached && cached.until > Date.now()) {
+    if (!refresh && cached && cached.until > Date.now() && (!managed || 'channel' in cached.target && cached.target.managed)) {
       if ('channel' in cached.target) {
-        if (cached.target.managed) throw new AtlasError('Use managed channel tools.')
+        if (!managed && cached.target.managed) throw new AtlasError('Use managed channel tools.')
         this.check(cached.target)
       } else this.checkDialog(cached.target.dialog)
       return cached.target

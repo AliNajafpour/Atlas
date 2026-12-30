@@ -16,6 +16,7 @@ import { requestAccess, readChat, findChats, describeAccess, grantMinutes } from
 import { agentLogin, chooseConnection } from './login.js'
 import { LiveReader } from './live.js'
 import { register } from './register.js'
+import { Downloads } from './downloads.js'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const filename = 'settings.dpapi'
@@ -162,9 +163,11 @@ async function main() {
     }
     return ctx
   }
+  const downloads = new Downloads()
   const login = background ? agentLogin(prior, async () => {
     const ctx = await active
     if (!ctx) return
+    await downloads.close()
     await ctx.channel.close()
     clearTimeout(timer)
     await syncing
@@ -172,13 +175,14 @@ async function main() {
     const bg = loadBackground()
     ctx.channel = new BackgroundChannel(bg, config.username, new LiveReader(bg, ctx.store))
   }) : undefined
-  const server = createServer(config.username, context, background, config.permissions, alias, login)
+  const server = createServer(config.username, context, background, config.permissions, alias, login, downloads)
   async function shutdown() {
     if (closing) return
     closing = true
     clearTimeout(timer)
     await login?.cancel()
     const ctx = await active?.catch(() => undefined)
+    await downloads.close()
     await ctx?.channel.close()
     await syncing
     ctx?.store.close()

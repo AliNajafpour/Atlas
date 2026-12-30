@@ -1,6 +1,8 @@
 import { TelegramClient, InputMedia, MemoryStorage, MtProxyTcpTransport, getMarkedPeerId, type Message, type ReactionCount, type tl } from '@mtcute/node'
 import { type Content, formattedText, type Prepared } from './content.js'
+import { checkDownload, downloadParams, mediaBatch, type Quality } from './media.js'
 import { AtlasError, checkChannel, connectionName, parseProxy, type Profile, scheduleTime } from './policy.js'
+import { loadProfile } from './vault.js'
 
 export function makeClient(config: Pick<Profile, 'apiId' | 'apiHash' | 'proxyLink'>, login = false) {
   return new TelegramClient({
@@ -9,7 +11,7 @@ export function makeClient(config: Pick<Profile, 'apiId' | 'apiHash' | 'proxyLin
     ...(config.proxyLink === null ? {} : { transport: new MtProxyTcpTransport(parseProxy(config.proxyLink)) }),
     disableUpdates: !login, logLevel: 0,
     reconnectionStrategy: state => state.consequentFails >= 3 ? false : 1000,
-    initConnectionOptions: { deviceModel: 'Atlas local MCP', appVersion: '0.8.0' },
+    initConnectionOptions: { deviceModel: 'Atlas local MCP', appVersion: '0.9.0' },
   })
 }
 
@@ -103,10 +105,11 @@ export async function editPost(client: TelegramClient, authorize: AuthorizePost,
 }
 
 export class Channel {
+  get accountId() { return this.profile.accountId }
   private constructor(
     private client: TelegramClient,
     private username: string,
-    private channelId: number,
+    private profile: Profile,
     private via: string,
   ) {}
 
@@ -116,12 +119,14 @@ export class Channel {
       await client.importSession(config.session)
       await client.connect()
       if ((await client.getMe()).id !== config.accountId) throw new AtlasError('Account identity mismatch.')
-      return new Channel(client, username, config.channelId, connectionName(config.proxyLink))
+      return new Channel(client, username, config, connectionName(config.proxyLink))
     } catch (err) {
       await client.destroy()
       throw err
     }
   }
+
+  private get channelId() { return this.profile.channelId }
 
   async authorize() {
     return verify(this.client, this.username, this.channelId)
@@ -161,20 +166,21 @@ export class Channel {
     return { posts, next: before! }
   }
 
-  async download(id: number) {
-    const { peer } = await this.authorize()
-    const [msg] = await this.client.getMessages(peer, id)
-    if (!msg || msg.chat.id !== this.channelId || msg.id !== id || !msg.media || msg.media.type === 'venue' || !('location' in msg.media)) {
-      throw new AtlasError('Media unavailable.')
+  async media(ids: number[], quality: Quality, signal: AbortSignal) {
+    const client = this.client.withParams(downloadParams(signal))
+    const { peer } = await verify(client, this.username, this.channelId)
+    if (peer._ !== 'inputPeerChannel') throw new AtlasError('Expected a broadcast channel.')
+    const check = () => {
+      checkDownload(this.username, 'native')
+      const current = loadProfile()
+      if (!current || current.accountId !== this.profile.accountId || current.channelId !== this.channelId ||
+          current.session !== this.profile.session || current.storageKey !== this.profile.storageKey ||
+          current.proxyLink !== this.profile.proxyLink) throw new AtlasError('Connection changed. Refresh Atlas before continuing.')
     }
-    const chunks = []
-    let size = 0
-    for await (const part of this.client.downloadAsIterable(msg.media)) {
-      size += part.length
-      if (size > 50 * 1024 * 1024) throw new AtlasError('Download exceeds 50 MiB.')
-      chunks.push(part)
-    }
-    return Buffer.concat(chunks)
+    return mediaBatch(client, peer, ids, quality,
+      { accountId: this.profile.accountId, chat: 'channel:' + peer.channelId, check },
+      chat => chat.type === 'chat' && chat.chatType === 'channel' && chat.isMember && (chat.isCreator || !!chat.adminRights?.postMessages) &&
+        chat.username?.toLowerCase() === this.username.toLowerCase())
   }
 
   private async discussion(id: number) {

@@ -31,6 +31,27 @@ The timer limits **how long** the assistant can read. It can still request older
 
 A timed grant replaces the chat's previous rule. Choose 1 to 10,080 whole minutes (seven days). At expiry, the chat becomes blocked. A grant without a duration stays in place until changed.
 
+## Download several attachments
+
+With `media` access to Book Club, try this request using message IDs from that group.
+
+> Download the original attachments from messages 41, 43 and 47 in Book Club in one batch. Give me the full local path for each file and flag any failures.
+
+Use `download_chat_media_batch` with `{"chat":"Book Club","ids":[41,43,47],"quality":"original"}`. For a managed channel use `download_media_batch` and omit `chat`. A batch accepts 1–100 IDs and returns one result per distinct ID. Each saved file has an absolute `path` and a profile-relative `file`. The message `date` uses Tehran time. For a quick look, choose `thumbnail` or `preview` when Telegram provides an image. Use `original` to read fine print.
+
+For large files, add `"background":true` and keep the MCP client open. Pass the returned `jobId` to `download_status`, `cancel_download` or `resume_download`. After a restart, resume with the same profile and media folder within seven days. Atlas checks access and media identity again and verifies saved partial data before continuing.
+
+The MCP process accepts these environment variables. Restart it after changes.
+
+| Variable | Default | Effect |
+| --- | ---: | --- |
+| `ATLAS_DOWNLOAD_CONCURRENCY` | 6 | Maximum simultaneous downloads per process, from 1 to 12. Try a smaller number on an unstable connection. |
+| `ATLAS_DOWNLOAD_MAX_MIB` | 4096 | Maximum size of a new download in MiB, subject to free space. |
+| `ATLAS_DOWNLOAD_CACHE_MIB` | 4096 | Total size of files eligible for reuse per account and folder. Set to 0 to disable reuse. |
+| `ATLAS_DOWNLOAD_CACHE_HOURS` | 168 | How long a completed download remains eligible for reuse. |
+
+Downloads are ordinary local files. Use a private folder on a disk that supports hard links, such as NTFS. Expiring a permission or removing a cache entry leaves saved files on disk. Delete them when you no longer need them.
+
 ## Where the messages go
 
 Atlas runs locally and returns the requested messages to your MCP client. The client may send them to its AI provider. Expiry stops future reads and leaves any results already in your conversation intact.

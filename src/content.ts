@@ -26,12 +26,16 @@ function within(root: string, child: string) {
   return path && !isAbsolute(path) && !path.startsWith('..')
 }
 
-async function attachment(root: string, name: string, remaining: number) {
+async function attachment(root: string, name: string, remaining: number, downloadFolder?: string) {
   if (isAbsolute(name) || name.includes(':') || name.split(/[\\/]/).some(part => part.startsWith('.'))) {
     throw new AtlasError('Use a relative file inside the media folder.')
   }
   const path = resolve(root, name)
-  if (!within(root, path) || (await lstat(root)).isSymbolicLink() || !within(await realpath(root), await realpath(path))) {
+  const base = await realpath(root)
+  const target = await realpath(path)
+  const folder = relative(base, target).split(/[\\/]/)[0]!
+  if (!within(root, path) || (await lstat(root)).isSymbolicLink() || !within(base, target) ||
+      /^atlas-[a-f0-9]{24}$/i.test(folder) && folder !== downloadFolder) {
     throw new AtlasError('Media path escapes the allowed folder.')
   }
   const extension = extname(name).toLowerCase()
@@ -55,13 +59,13 @@ async function attachment(root: string, name: string, remaining: number) {
   }
 }
 
-export async function prepare(input: Content, mediaRoot: string) {
+export async function prepare(input: Content, mediaRoot: string, downloadFolder?: string) {
   const text = formattedText(input.text, input.format, input.files.length > 0)
   const scheduled = scheduleTime(input.scheduleAt)
   let remaining = 50 * 1024 * 1024
   const files = []
   for (const file of input.files) {
-    const item = await attachment(mediaRoot, file, remaining)
+    const item = await attachment(mediaRoot, file, remaining, downloadFolder)
     remaining -= item.bytes.length
     files.push(item)
   }

@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { randomUUID, randomBytes, scryptSync, createCipheriv, createDecipheriv } from 'node:crypto'
+import { randomUUID, randomBytes, scryptSync, createCipheriv, createDecipheriv, createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -50,8 +50,8 @@ export function protect(data: Buffer, operation: 'Protect' | 'Unprotect') {
   return Buffer.from(result.stdout, 'base64')
 }
 
-// Windows DPAPI starts PowerShell. Recheck bytes on every call, only decrypt a changed file.
-const unlocked = new Map<string, { bytes: Buffer, value: unknown }>()
+// Recheck the file and credential on each chunk without repeating PowerShell or scrypt.
+const unlocked = new Map<string, { bytes: Buffer, value: unknown, credential?: string }>()
 
 export function loadEncrypted(name: string): unknown {
   const path = join(dataDir(), name)
@@ -65,11 +65,14 @@ export function loadEncrypted(name: string): unknown {
   }
   try {
     const cached = unlocked.get(path)
-    if (cached?.bytes.equals(raw)) return structuredClone(cached.value)
+    const credential = process.platform === 'win32' ? undefined :
+      createHash('sha256').update(process.env.ATLAS_PASSPHRASE ?? '').digest('hex')
+    if (cached?.bytes.equals(raw) && cached.credential === credential) return structuredClone(cached.value)
     const value = JSON.parse(protect(raw, 'Unprotect').toString('utf8'))
-    if (process.platform === 'win32') unlocked.set(path, { bytes: raw, value: structuredClone(value) })
+    unlocked.set(path, { bytes: raw, value: structuredClone(value), credential })
     return value
   } catch {
+    unlocked.delete(path)
     throw new AtlasError('Cannot unlock this connection. Check your OS account or vault passphrase.')
   }
 }

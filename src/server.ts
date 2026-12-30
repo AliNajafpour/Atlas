@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { lstatSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { Downloads } from './downloads.js'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { CallToolRequestSchema, ListToolsRequestSchema, type Tool } from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod'
@@ -12,7 +11,7 @@ import type { Channel, Post } from './telegram.js'
 import { loadBackground, validateBackground, type BackgroundChannel } from './background.js'
 
 import { archived, merge, search, sync, writing, type Snapshot } from './archive.js'
-import { accessSchema, changeChat, chatAttachment, chatLevel, describeAccess, findChats, grantMinutes, readChat, requestAccess } from './chats.js'
+import { accessSchema, changeChat, chatLevel, describeAccess, findChats, grantMinutes, readChat, requestAccess } from './chats.js'
 import { type agentLogin, loginInput } from './login.js'
 import { deliver, duplicateKeys } from './delivery.js'
 
@@ -45,20 +44,11 @@ const refresh = z.boolean().default(false)
 const days = z.number().int().min(1).max(90).default(7)
 const format = content.shape.format
 
-function saveMedia(root: string, kind: string, id: number, bytes: Buffer) {
-  if (!bytes.length || bytes.length > 50 * 1024 * 1024 || lstatSync(root).isSymbolicLink()) throw new AtlasError('Invalid media or destination.')
-  const ext = bytes.subarray(0, 3).toString('hex') === 'ffd8ff' ? 'jpg' : bytes.subarray(0, 8).toString('hex') === '89504e470d0a1a0a' ? 'png'
-    : bytes.toString('ascii', 4, 8) === 'ftyp' ? 'mp4' : bytes.toString('ascii', 0, 5) === '%PDF-' ? 'pdf' : 'bin'
-  const file = kind + '-' + id + '-' + randomUUID() + '.' + ext
-  writeFileSync(join(root, file), bytes, { flag: 'wx', mode: 0o600 })
-  return { file, size: bytes.length }
-}
-
 export function createServer(username: string, context: (watch?: boolean) => Promise<Context>, background = false,
-  access: readonly Permission[] = ['read'], profile = 'personal', login?: ReturnType<typeof agentLogin>) {
+  access: readonly Permission[] = ['read'], profile = 'personal', login?: ReturnType<typeof agentLogin>, downloads = new Downloads()) {
   const allowed = (key: Permission) => access.includes(key)
   const limits = background ? ' Use @username for fast chat lookup and sends. Public channel reads include available live metrics. Linked discussions are unavailable. Immediate images post as photos. Scheduled images arrive as documents. Albums require immediate delivery. Scheduled files and HTML may be delayed by upload or connection time.' : ''
-  const server = new Server({ name: 'atlas', title: 'Atlas · Telegram MCP Server', version: '0.8.0' }, {
+  const server = new Server({ name: 'atlas', title: 'Atlas · Telegram MCP Server', version: '0.9.0' }, {
     capabilities: { tools: {} },
     instructions: (username ? 'Managed channel tools are pinned to @' + username + '. ' : '') +
       (background ? 'Use chat tools only for chats the user explicitly names. Only change access, show activity or start sign-in if the user explicitly asks. Never expand access to fulfill a different task. Never request passwords, login tokens or proxy secrets in chat. ' : '') +
@@ -112,6 +102,37 @@ export function createServer(username: string, context: (watch?: boolean) => Pro
 
   const pagination = { before: messageId.optional(), count }
   const query = z.string().trim().min(1).max(256)
+  const ids = z.array(messageId).min(1).max(100)
+  const options = {
+    quality: z.enum(['thumbnail', 'preview', 'original']).default('original').describe('Use original for text or detail. Smaller images require a Telegram preview.'),
+    background: z.boolean().default(false).describe('Return a jobId for download_status instead of waiting. Use for long transfers.'),
+  }
+  type Options = { quality: z.infer<typeof options.quality>, background: boolean }
+  async function download({ id, chat, quality, background }: Options & { id: number, chat?: string }) {
+    const result = await downloads.start(await context(false), chat, [id], quality, background)
+    if (background) return result
+    const item = result.items[0]!
+    if (item.error) throw new AtlasError(item.error + ' Job ID ' + result.jobId)
+    return { jobId: result.jobId, chat: result.chat, quality, ...item }
+  }
+  const managed = !!username && allowed('download')
+  if (managed) {
+    localTool('download_media', 'Save a managed channel attachment locally. Returns file, absolute path, size and Tehran message date.',
+      z.strictObject({ id: messageId, ...options }), false, download)
+    localTool('download_media_batch', 'Save up to 100 managed channel attachments together and report each result.',
+      z.strictObject({ ids, ...options }), false, async input =>
+        downloads.start(await context(false), undefined, input.ids, input.quality, input.background))
+  }
+  if (background || managed) {
+    const jobId = z.uuid()
+    localTool('download_status', 'Inspect a download job, progress, bytes per second, ETA and file paths.',
+      z.strictObject({ jobId }), true, async input => downloads.control(await context(false), input.jobId, 'status', managed))
+    localTool('cancel_download', 'Stop this job and keep verified partial files for resume.',
+      z.strictObject({ jobId }), false, async input => downloads.control(await context(false), input.jobId, 'cancel', managed))
+    localTool('resume_download', 'Recheck permissions and media, then resume incomplete files from verified chunks.',
+      z.strictObject({ jobId, background: z.boolean().default(true) }), false, async input =>
+        downloads.control(await context(false), input.jobId, 'resume', managed, input.background))
+  }
   if (background) {
     async function lookup(refresh: boolean) {
       const { store, channel } = await context(false)
@@ -136,11 +157,11 @@ export function createServer(username: string, context: (watch?: boolean) => Pro
       chat, mine: z.boolean().default(false), query: query.optional(), refresh, ...pagination, count: historyCount,
     }), true, async ({ chat, mine, count, query, before, refresh }) =>
       readChat(chat, mine, count, query, before, await lookup(refresh)))
-    localTool('download_chat_media', 'Save one permitted attachment from the specified chat under a generated local name.', z.strictObject({ chat, id: messageId }), false,
-      async ({ chat, id }) => {
-        const file = await chatAttachment(chat, id)
-        return { chat: file.chat, ...saveMedia((await context(false)).mediaRoot, 'chat', id, file.bytes) }
-      })
+    localTool('download_chat_media', 'Save one permitted chat attachment. Returns file, absolute path, size and Tehran message date. Use batch for multiple IDs.',
+      z.strictObject({ chat, id: messageId, ...options }), false, download)
+    localTool('download_chat_media_batch', 'Download 1–100 attachments from one named chat in parallel. Duplicate IDs count once. Requires media access. Returns per-file results.',
+      z.strictObject({ chat, ids, ...options }), false, async input =>
+        downloads.start(await context(false), input.chat, input.ids, input.quality, input.background))
     localTool('change_chat_message', 'Send text, edit your outgoing message or delete it for everyone immediately on a clear user request. If the destination, message or action is ambiguous, ask the user in chat first.', z.strictObject({
       chat, action: z.enum(['send', 'edit', 'delete']), id: messageId.optional(), text: z.string().min(1).max(4096).optional(), requestId,
     }), false, async ({ chat, action, id, text, requestId }) => changeChat(chat, action, id, text, async (target, data, execute, original) =>
@@ -213,12 +234,6 @@ export function createServer(username: string, context: (watch?: boolean) => Pro
     }
   })
 
-  if (allowed('download')) tool('download_media', 'Save one channel attachment to the profile media folder under a new name.', z.strictObject({ id: messageId }), false,
-    async ({ id }, ctx) => {
-      const bytes = await ctx.channel.download(id)
-      return saveMedia(ctx.mediaRoot, 'post', id, bytes)
-    })
-
   if (!background && allowed('comments')) tool('get_comments', 'Read only this post’s discussion. Identify questions and draft replies without sending.', z.strictObject({ id: messageId, ...pagination }), true,
     async ({ id, count, before }, { channel }) => {
       if (!('comments' in channel)) throw new AtlasError('Discussion access unavailable.')
@@ -236,14 +251,14 @@ export function createServer(username: string, context: (watch?: boolean) => Pro
 
   tool('prepare_post', 'Preview and validate formatted text and media locally. No Telegram write.' + limits, content, true,
     async (input, ctx) => {
-      const post = await prepare(input, ctx.mediaRoot)
+      const post = await prepare(input, ctx.mediaRoot, ctx.store.downloadFolder(ctx.channel.accountId))
       if (background) validateBackground(post, 'live' in ctx.channel && !!ctx.channel.live)
       return post.preview
     })
 
   if (allowed('publish') || allowed('schedule')) tool('publish_post', 'Send or schedule a new channel post only when the user asks. HTML supports Telegram formatting. Use one request ID across retries.' + limits,
     content.extend({ requestId }), false, async ({ requestId, ...input }, ctx) => {
-      const post = await prepare(input, ctx.mediaRoot)
+      const post = await prepare(input, ctx.mediaRoot, ctx.store.downloadFolder(ctx.channel.accountId))
       if (background) validateBackground(post, 'live' in ctx.channel && !!ctx.channel.live)
       const action = post.preview.scheduleAt ? 'schedule' : 'publish'
       if (!allowed(action)) throw new AtlasError('Action disabled for this profile.')

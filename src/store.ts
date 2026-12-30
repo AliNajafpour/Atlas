@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
+import { createCipheriv, createDecipheriv, createHmac, randomBytes } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { AtlasError } from './policy.js'
 
@@ -44,6 +44,35 @@ export class Store {
 
   delete(id: string) {
     return this.db.prepare('DELETE FROM records WHERE id=?').run(id).changes
+  }
+
+  downloadFolder(account: number) {
+    return 'atlas-' + createHmac('sha256', this.key).update('downloads:' + account).digest('hex').slice(0, 24)
+  }
+
+  assertDownloadIdle(key: string) {
+    const pid = this.get<number>('download-lock:' + key)
+    if (!pid) return
+    try { process.kill(pid, 0) } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ESRCH') return
+      throw error
+    }
+    throw new AtlasError('Download active in another client.')
+  }
+
+  // A second MCP process must not reopen a partial file while its owner is still writing it.
+  claimDownload(key: string) {
+    const id = 'download-lock:' + key
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      this.assertDownloadIdle(key)
+      this.set(id, process.pid, 7 * day)
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+    return () => this.delete(id)
   }
 
   async track<T>(action: string, run: () => Promise<T>) {

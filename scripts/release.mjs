@@ -16,7 +16,9 @@ const files = [
   'docs/examples/atlas-delivery.csv',
   'scripts/install-tg.mjs', 'scripts/release.mjs', 'scripts/smoke.mjs',
   'test/atlas.test.ts', 'test/background.test.ts', 'test/chats.test.ts',
-  ...['archive', 'background', 'chats', 'cli', 'content', 'gotd', 'live', 'login', 'policy', 'register', 'reports', 'delivery', 'server', 'setup', 'store', 'telegram', 'vault'].map(name => 'src/' + name + '.ts'),
+  'test/download-file.test.ts', 'test/download-queue.test.ts',
+  ...['archive', 'background', 'chats', 'cli', 'content', 'gotd', 'live', 'login', 'policy', 'register', 'reports', 'delivery',
+    'download-file', 'download-queue', 'downloads', 'media', 'server', 'setup', 'store', 'telegram', 'vault'].map(name => 'src/' + name + '.ts'),
 ]
 const out = join(root, 'release')
 mkdirSync(out, { recursive: true })
@@ -77,7 +79,10 @@ if (process.argv.includes('--bundle')) {
     env: { ...process.env, APPDATA: check, LOCALAPPDATA: check } }))
   try {
     assert.equal(client.getServerVersion().version, version)
-    assert.ok((await client.listTools()).tools.some(t => t.name === 'connect_telegram'))
+    const tools = (await client.listTools()).tools.map(t => t.name)
+    for (const name of ['connect_telegram', 'download_chat_media', 'download_chat_media_batch', 'download_status', 'cancel_download', 'resume_download']) {
+      assert.ok(tools.includes(name), 'Missing tool ' + name)
+    }
   } finally { await client.close() }
   const server = {
     $schema: 'https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json',
